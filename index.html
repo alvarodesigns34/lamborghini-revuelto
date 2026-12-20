@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lamborghini Revuelto SV V12 — Visor 3D Interactivo &amp; Galería 4K</title>
+  <meta name="description" content="Modelo 3D de alta fidelidad del Lamborghini Revuelto SV V12 Black & Red (747.648 triángulos, PBR completo) con visor interactivo en tiempo real y renders Cycles 4K UHD." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Contenedor principal del Visor 3D -->
+  <div id="canvas-wrap" aria-label="Visor 3D interactivo del Lamborghini Revuelto SV"></div>
+
+  <!-- Pantalla de carga con barra de progreso real -->
+  <div id="loader-overlay">
+    <div class="loader-card">
+      <div class="loader-badge">LAMBORGHINI · SANT'AGATA</div>
+      <h1 class="loader-title">REVUELTO <span class="accent">SV</span></h1>
+      <p class="loader-sub">Cargando modelo 3D de máxima fidelidad (747.648 triángulos · PBR glTF 2.0)</p>
+      <div class="progress-track">
+        <div id="progress-bar" class="progress-bar"></div>
+      </div>
+      <div class="loader-meta">
+        <span id="progress-label">Iniciando motor WebGL...</span>
+        <span id="progress-pct">0%</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Barra superior minimalista -->
+  <header class="topbar hud-el">
+    <div class="brand">
+      <div class="brand-tag">V12 · 6.5L · BLACK &amp; RED</div>
+      <div class="brand-name">REVUELTO <span class="accent">SV</span></div>
+    </div>
+
+    <nav class="mode-tabs" role="tablist">
+      <button id="tab-3d" class="tab-btn active" role="tab" aria-selected="true">Visor 3D</button>
+      <button id="tab-gallery" class="tab-btn" role="tab" aria-selected="false">Galería 4K (12)</button>
+      <button id="tab-specs" class="tab-btn" role="tab" aria-selected="false">Ficha &amp; Archivos</button>
+    </nav>
+
+    <div class="top-actions">
+      <button id="btn-hud" class="icon-btn" title="Ocultar / Mostrar interfaz (Tecla H)">
+        <span>Modo Cine</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Panel lateral derecho: controles interactivos del vehículo y estudio -->
+  <aside class="control-panel hud-el" id="control-panel">
+    <div class="panel-section">
+      <div class="section-title">Puertas de tijera</div>
+      <div class="btn-grid-3">
+        <button id="btn-door-closed" class="ctrl-btn active">Cerradas</button>
+        <button id="btn-door-left" class="ctrl-btn">Piloto (L)</button>
+        <button id="btn-door-both" class="ctrl-btn">Ambas</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">Iluminación de estudio</div>
+      <div class="btn-grid-2">
+        <button id="btn-env-dark" class="ctrl-btn active">Estudio Oscuro</button>
+        <button id="btn-env-showroom" class="ctrl-btn">Showroom</button>
+      </div>
+      <div class="slider-row">
+        <label for="exposure-slider">Exposición</label>
+        <span id="exposure-val">1.15</span>
+      </div>
+      <input id="exposure-slider" type="range" min="0.65" max="2.10" step="0.05" value="1.15" />
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">Opciones visuales</div>
+      <div class="toggle-list">
+        <button id="btn-lights" class="toggle-btn active">
+          <span>Firma LED Y &amp; Pantallas</span>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-bloom" class="toggle-btn active">
+          <span>Bloom Óptico HDR</span>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-autorotate" class="toggle-btn">
+          <span>Giro 360° Automático</span>
+          <span class="dot"></span>
+        </button>
+        <button id="btn-wireframe" class="toggle-btn">
+          <span>Malla Wireframe</span>
+          <span class="dot"></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <span id="mesh-stats">747.648 tris · 607 piezas · 43 PBR</span>
+    </div>
+  </aside>
+
+  <!-- Dock inferior: cámaras cinematográficas predefinidas -->
+  <div class="camera-dock hud-el" id="camera-dock">
+    <div class="dock-scroll">
+      <button class="cam-btn active" data-cam="hero">1 · Hero 3/4</button>
+      <button class="cam-btn" data-cam="side">2 · Perfil</button>
+      <button class="cam-btn" data-cam="rear">3 · Trasera 3/4</button>
+      <button class="cam-btn" data-cam="front">4 · Frontal Y-LED</button>
+      <button class="cam-btn" data-cam="wheel">5 · Rueda &amp; CCM-R</button>
+      <button class="cam-btn" data-cam="engine">6 · Motor V12</button>
+      <button class="cam-btn" data-cam="exhaust">7 · Escapes &amp; Difusor</button>
+      <button class="cam-btn" data-cam="interior">8 · Interior Cockpit</button>
+      <button class="cam-btn" data-cam="doors">9 · Puertas Abiertas</button>
+      <button class="cam-btn" data-cam="top">0 · Cenital</button>
+    </div>
+  </div>
+
+  <!-- Indicador discreto de ayuda de ratón -->
+  <div class="hint-pill hud-el" id="hint-pill">
+    Arrastra para rotar · Rueda para zoom · Clic derecho para desplazar · <kbd>D</kbd> Puerta · <kbd>H</kbd> Cine
+  </div>
+
+  <!-- Botón flotante para restaurar HUD en Modo Cine -->
+  <button id="btn-restore-hud" class="restore-hud hidden" title="Mostrar controles (Tecla H)">
+    Mostrar interfaz (H)
+  </button>
+
+  <!-- Vista modal de Galería 4K UHD (Cycles) -->
+  <section id="gallery-overlay" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-inner">
+      <div class="modal-head">
+        <div>
+          <div class="brand-tag">CYCLES OPTIX · 3840 × 2160 · 256 SPP + OIDN</div>
+          <h2>Galería de Renders 4K UHD &amp; Superposición Ortográfica</h2>
+        </div>
+        <button id="close-gallery" class="close-btn">Volver al 3D</button>
+      </div>
+      <div id="gallery-grid" class="gallery-grid"></div>
+    </div>
+  </section>
+
+  <!-- Lightbox de imagen 4K al 100% -->
+  <div id="lightbox" class="lightbox hidden" aria-hidden="true">
+    <button id="lb-close" class="lb-close" aria-label="Cerrar">✕</button>
+    <button id="lb-prev" class="lb-nav lb-prev" aria-label="Anterior">‹</button>
+    <figure class="lb-figure">
+      <img id="lb-img" src="" alt="" />
+      <figcaption class="lb-caption">
+        <span id="lb-title"></span>
+        <a id="lb-open-raw" href="#" target="_blank" rel="noopener">Abrir PNG 4K original ↗</a>
+      </figcaption>
+    </figure>
+    <button id="lb-next" class="lb-nav lb-next" aria-label="Siguiente">›</button>
+  </div>
+
+  <!-- Vista modal de Ficha Técnica y Descargas -->
+  <section id="specs-overlay" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-inner specs-inner">
+      <div class="modal-head">
+        <div>
+          <div class="brand-tag">MODELADO PROPIO EN BLENDER 5.2 LTS · SIN MCP</div>
+          <h2>Especificaciones, Verificación y Descargas</h2>
+        </div>
+        <button id="close-specs" class="close-btn">Volver al 3D</button>
+      </div>
+
+      <div class="specs-cards">
+        <div class="spec-card">
+          <h3>Dimensiones verificadas (1:1)</h3>
+          <ul>
+            <li><span>Batalla (entre ejes)</span><strong>2.779 mm</strong></li>
+            <li><span>Ancho con retrovisores</span><strong>2.266 mm</strong></li>
+            <li><span>Ancho carrocería trasera</span><strong>2.038 mm</strong></li>
+            <li><span>Altura techo / con alerón SV</span><strong>1.168 / 1.214 mm</strong></li>
+            <li><span>Longitud BBox modelo</span><strong>4.790 mm</strong></li>
+            <li><span>Stagger ruedas</span><strong>20×9.5J / 21×12J</strong></li>
+            <li><span>Neumáticos</span><strong>265/35 ZR20 · 345/30 ZR21</strong></li>
+            <li><span>Frenos CCM-R Plus</span><strong>420×40 / 410×32 mm</strong></li>
+          </ul>
+        </div>
+
+        <div class="spec-card">
+          <h3>Arquitectura del Modelo 3D</h3>
+          <ul>
+            <li><span>Poligonado web (sin compresión destructiva)</span><strong>747.648 triángulos</strong></li>
+            <li><span>Objetos organizados</span><strong>607 piezas del vehículo</strong></li>
+            <li><span>Materiales PBR glTF 2.0</span><strong>43 materiales + 18 texturas</strong></li>
+            <li><span>Pintura principal</span><strong>Negro Obsidiana + micro-flakes</strong></li>
+            <li><span>Compuestos</span><strong>Carbono 2×2 Glossy / Satin</strong></li>
+            <li><span>Tapicería cabina</span><strong>Cuero + Alcantara Q-Citura</strong></li>
+            <li><span>Cinemática</span><strong>Puertas de tijera L/R articuladas</strong></li>
+            <li><span>Motorización modelada</span><strong>V12 6.5L + escudos dorados + E-DCT</strong></li>
+          </ul>
+        </div>
+
+        <div class="spec-card">
+          <h3>Descargar archivos originales</h3>
+          <p class="spec-note">
+            Todos los activos completos están incluidos en este repositorio sin pérdida de calidad:
+          </p>
+          <div class="download-links">
+            <a class="dl-btn primary" href="./assets/model/Lamborghini_Revuelto_SV_Black_Red.glb" download>
+              Descargar Modelo 3D (.GLB · 18,3 MB)
+            </a>
+            <a class="dl-btn" href="./blender/Lamborghini_Revuelto_SV_Black_Red.blend" download>
+              Descargar Proyecto Blender (.BLEND · 3,0 MB)
+            </a>
+            <a class="dl-btn" href="./assets/renders/Render_Ortho_Side_Overlay.png" target="_blank" rel="noopener">
+              Ver Superposición Ortográfica 1:1 (4K)
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>
