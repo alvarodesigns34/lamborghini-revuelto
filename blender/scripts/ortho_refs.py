@@ -17,10 +17,10 @@ from mesh_utils import get_or_create_collection, link_object, assign_material
 
 def _make_ref_plane(name, img_path, corners_4, col, alpha=1.0):
     if not os.path.exists(img_path):
-        print(f"[Aviso Ortho] Referencia no encontrada: {img_path}")
+        print(f"[Aviso Ortho] Referencia local no encontrada (ignorado): {img_path}")
         return None
     img = bpy.data.images.load(img_path, check_existing=True)
-    img.pack()
+    # IMPORTANTE: nunca empaquetar fotos de prensa en el .blend (restriccion del repositorio)
 
     mat = bpy.data.materials.new(f"Mat_{name}")
     nt = mat.node_tree
@@ -60,64 +60,31 @@ def _make_ref_plane(name, img_path, corners_4, col, alpha=1.0):
 
 def build_ortho_reference_planes(root_col):
     """
-    Crea los planos ortográficos calibrados a escala real (1:1 en metros) dentro de 00_Ortho_References.
-    Permanecen ocultos durante los renders de estudio y se usan para verificar siluetas y generar
-    Render_Ortho_Side_Overlay.png.
+    Crea los planos ortograficos calibrados a escala real (1:1 en metros) dentro de 00_Ortho_References
+    a partir de las fotos locales en blender/refs_local/ (nunca empaquetadas ni versionadas).
     """
     col = get_or_create_collection("00_Ortho_References", root_col)
 
-    # Calibración fotogramétrica exacta de step_90_shot_2.png (1024x640):
-    #   wheelbase = 459.3 px = 2.779 m -> scale = 165.275 px/m
-    #   x_mid (Y=0) = 524.65 px, y_gnd (Z=0) = 439.0 px (desde arriba)
-    #   Ancho total plano en Y = 1024 / 165.275 = 6.1957 m
-    #   Alto total plano en Z  =  640 / 165.275 = 3.8723 m
-    #   En la foto, la izquierda (u=0) es +Y (frente): Y_left = +524.65 / 165.275 = +3.1744 m
-    #   La derecha (u=1) es -Y (trasera):             Y_right = -(1024 - 524.65) / 165.275 = -3.0213 m
-    #   Borde inferior (v=0): Z_bot = -(640 - 439.0) / 165.275 = -1.2162 m
-    #   Borde superior (v=1): Z_top = +439.0 / 165.275 = +2.6562 m
-    sc_s = 459.3 / 2.779
-    y_l = +524.65 / sc_s
-    y_r = -(1024.0 - 524.65) / sc_s
-    z_b = -(640.0 - 439.0) / sc_s
-    z_t = +439.0 / sc_s
-    # Colocado en X = +2.6 m (detrás del coche visto desde cámara ortográfica izquierda en X = -12 m)
+    # Calibracion de ae_studio_03.jpg (2400x1350, vista lateral mirando a derecha):
+    #   batalla = 1136.9 px = 2.779 m -> sc_s = 409.104 px/m
+    #   x_mid = 1160.75 px (Y=0), y_gnd = 1068.0 px (Z=0)
+    sc_s = 1136.9 / S.WHEELBASE
+    rw, rh = 2400.0, 1350.0
+    x_mid = 1160.75
+    y_gnd = 1068.0
+    # En la foto sin voltear, u=0 es trasera (-Y) y u=1 es frente (+Y); invertimos esquinas X/Y para alinear +Y a la izquierda
+    y_tail_edge = -x_mid / sc_s
+    y_nose_edge = +(rw - x_mid) / sc_s
+    z_b = -(rh - y_gnd) / sc_s
+    z_t = +y_gnd / sc_s
     side_plane = _make_ref_plane(
         "OrthoRef_Side_Official",
         S.REF_IMG_SIDE,
-        [(+2.60, y_l, z_b), (+2.60, y_r, z_b), (+2.60, y_r, z_t), (+2.60, y_l, z_t)],
+        [(+2.60, y_tail_edge, z_b), (+2.60, y_nose_edge, z_b), (+2.60, y_nose_edge, z_t), (+2.60, y_tail_edge, z_t)],
         col,
         alpha=1.0,
     )
 
-    # Plano frontal calibrado (step_97_shot_3.png: scale = 291.46 px/m, x_center = 512, y_gnd = 548)
-    sc_f = 594.0 / 2.038
-    xf_l = +512.0 / sc_f
-    xf_r = -512.0 / sc_f
-    zf_b = -(640.0 - 548.0) / sc_f
-    zf_t = +548.0 / sc_f
-    _make_ref_plane(
-        "OrthoRef_Front_Official",
-        S.REF_IMG_FRONT,
-        [(xf_l, -3.5, zf_b), (xf_r, -3.5, zf_b), (xf_r, -3.5, zf_t), (xf_l, -3.5, zf_t)],
-        col,
-        alpha=1.0,
-    )
-
-    # Plano trasero calibrado (step_90_shot_1.png: scale = 301.28 px/m, x_center = 512, y_gnd = 558)
-    sc_r = 614.0 / 2.038
-    xr_l = -512.0 / sc_r
-    xr_r = +512.0 / sc_r
-    zr_b = -(640.0 - 558.0) / sc_r
-    zr_t = +558.0 / sc_r
-    _make_ref_plane(
-        "OrthoRef_Rear_Official",
-        S.REF_IMG_REAR,
-        [(xr_l, +3.5, zr_b), (xr_r, +3.5, zr_b), (xr_r, +3.5, zr_t), (xr_l, +3.5, zr_t)],
-        col,
-        alpha=1.0,
-    )
-
-    # Cámara ortográfica lateral exacta centrada en el vehículo para superposición de silueta!
     cdata = bpy.data.cameras.new("Cam_Ortho_Side_Check")
     cdata.type = 'ORTHO'
     cdata.ortho_scale = 5.95
@@ -125,7 +92,6 @@ def build_ortho_reference_planes(root_col):
     cdata.clip_end = 100.0
     cobj = bpy.data.objects.new("Cam_Ortho_Side_Check", cdata)
     cobj.location = (-10.0, +0.05, 0.65)
-    # Mirando hacia +X con +Z arriba (izquierda = +Y frente, derecha = -Y trasera!)
     cobj.rotation_euler = (math.radians(90.0), 0.0, math.radians(-90.0))
     link_object(cobj, col)
 
@@ -134,13 +100,13 @@ def build_ortho_reference_planes(root_col):
 
 def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     """
-    Renderiza la silueta exacta de nuestro modelo 3D en vista ortográfica lateral (con fondo
-    transparente sobre la fotografía oficial step_90_shot_2.png) y compone una imagen de
-    auditoría ultra-nítida:
-      - Fondo: foto oficial lateral calibrada a escala real (batalla 2,779 m)
-      - Superposición: modelo 3D translúcido (52%) + contorno cian neón brillante (2 px)
-        + ejes de rueda y cotas oficiales (1,162 m techo, 2,779 m batalla, arcos 20"/21")!
+    Renderiza la silueta del modelo 3D en vista ortografica lateral y la compone sobre
+    la foto lateral local escalada por la batalla (2.779 m) con lineas de ejes, suelo y techo.
     """
+    if not os.path.exists(S.REF_IMG_SIDE):
+        print(f"[Ortho Overlay] Referencia lateral local ausente ({S.REF_IMG_SIDE}); se omite overlay.")
+        return
+
     scene = bpy.context.scene
     prev_cam = scene.camera
     prev_res = (scene.render.resolution_x, scene.render.resolution_y)
@@ -148,7 +114,6 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     prev_transp = scene.render.film_transparent
     prev_cm = (scene.view_settings.view_transform, scene.view_settings.look)
 
-    # Ocultar temporalmente el estudio y activar solo el coche con fondo transparente
     hidden_objs = []
     studio_cols = {"07_Studio_Environment", "00_Ortho_References"}
     for obj in bpy.data.objects:
@@ -163,11 +128,11 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     scene.render.film_transparent = True
     scene.render.image_settings.color_mode = 'RGBA'
 
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     tmp_car = out_path.replace(".png", "_tmp_car.png")
     scene.render.filepath = tmp_car
     bpy.ops.render.render(write_still=True)
 
-    # Restaurar estudio y ajustes
     for obj in hidden_objs:
         obj.hide_render = False
     scene.camera = prev_cam
@@ -177,54 +142,44 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform, scene.view_settings.look = prev_cm
 
-    # Componer con NumPy: proyectar exactamente la referencia oficial al mismo campo ortográfico!
     img_car = bpy.data.images.load(tmp_car)
     cw, ch = img_car.size
     car_rgba = np.flipud(np.array(img_car.pixels[:], dtype=np.float32).reshape((ch, cw, 4)))
     bpy.data.images.remove(img_car)
 
-    # Cargar foto oficial lateral y muestrear al plano exacto de la cámara ortográfica!
-    # Cámara ortográfica: centro (Y=+0.05, Z=0.65), ortho_scale=5.95 m en horizontal (cw)
-    # -> px_per_m = cw / 5.95
-    # En step_90_shot_2.png (1024x640): sc_s = 459.3 / 2.779 px/m, x_mid=524.65, y_gnd=439.0
-    img_ref = bpy.data.images.load(S.REF_IMG_SIDE, check_existing=True)
+    img_ref = bpy.data.images.load(S.REF_IMG_SIDE, check_existing=False)
     rw, rh = img_ref.size
-    ref_rgba = np.flipud(np.array(img_ref.pixels[:], dtype=np.float32).reshape((rh, rw, 4)))
+    # Flip horizontally so nose (+Y) is on the LEFT, matching Cam_Ortho_Side_Check
+    ref_rgba = np.fliplr(np.flipud(np.array(img_ref.pixels[:], dtype=np.float32).reshape((rh, rw, 4))))
+    bpy.data.images.remove(img_ref)
 
     px_per_m = cw / 5.95
-    sc_s = 459.3 / 2.779
+    sc_s = 1136.9 / S.WHEELBASE
+    x_mid_flipped = rw - 1160.75
+    y_gnd = 1068.0
+
     yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
-    # Coordenadas mundo (Y, Z) de cada píxel de la cámara ortográfica:
-    # Izquierda (xx=0) es +Y, derecha (xx=cw-1) es -Y
     y_world = 0.05 - (xx - cw * 0.5) / px_per_m
     z_world = 0.65 - (yy - ch * 0.5) / px_per_m
 
-    # Mapear (y_world, z_world) a píxeles de la foto oficial step_90_shot_2.png
-    rx = np.clip(np.round(524.65 - y_world * sc_s).astype(np.int32), 0, rw - 1)
-    ry = np.clip(np.round(439.0 - z_world * sc_s).astype(np.int32), 0, rh - 1)
-    bg = ref_rgba[ry, rx, :3].copy()
+    rx = np.clip(np.round(x_mid_flipped - y_world * sc_s).astype(np.int32), 0, rw - 1)
+    ry = np.clip(np.round(y_gnd - z_world * sc_s).astype(np.int32), 0, rh - 1)
+    bg = np.clip(ref_rgba[ry, rx, :3].copy() * 0.92, 0.0, 1.0)
 
-    # Atenuar ligeramente el fondo oficial para resaltar el overlay
-    bg = np.clip(bg * 0.92, 0.0, 1.0)
-
-    # Extraer máscara alfa y contorno exacto (borde de 3 px!) de nuestro modelo 3D
     alpha = car_rgba[:, :, 3]
     mask = alpha > 0.35
-    # Detección de borde mediante desplazamiento 4-vecinos
     edge = np.zeros_like(mask)
     for dy, dx in [(-2, 0), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1), (-1, 1), (1, -1)]:
         shifted = np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
         edge |= (mask != shifted)
     edge &= mask
 
-    # Mezclar: 50% foto oficial + 50% render 3D dentro de la silueta + contorno cian brillante!
     comp = bg.copy()
     car_rgb = np.clip(car_rgba[:, :, :3], 0.0, 1.0)
     a3 = (alpha * 0.48)[:, :, None]
     comp = comp * (1.0 - a3) + car_rgb * a3
-    comp[edge] = [0.05, 0.96, 1.0]  # Contorno exacto de nuestro 3D en CIAN NEÓN!
+    comp[edge] = [0.05, 0.96, 1.0]
 
-    # Dibujar líneas de verificación oficial: suelo Z=0 (amarillo), techo Z=1.162 (verde), ejes (rojo)
     def hline(z_m, col):
         py = int(round(ch * 0.5 - (z_m - 0.65) * px_per_m))
         if 1 <= py < ch - 1:
@@ -236,7 +191,7 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
             comp[:, px - 1:px + 1] = comp[:, px - 1:px + 1] * 0.35 + np.array(col) * 0.65
 
     hline(0.000, [1.0, 0.9, 0.1])
-    hline(1.162, [0.1, 1.0, 0.25])
+    hline(S.HEIGHT, [0.1, 1.0, 0.25])
     vline(+S.Y_FRONT_AXLE, [1.0, 0.2, 0.2])
     vline(+S.Y_REAR_AXLE, [1.0, 0.2, 0.2])
 

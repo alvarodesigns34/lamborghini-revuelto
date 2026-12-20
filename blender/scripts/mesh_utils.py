@@ -49,16 +49,42 @@ def assign_material(obj, mat):
 
 
 def load_system_font(filename):
-    """Carga una fuente TrueType de Windows (ej. bahnschrift.ttf, georgiai.ttf) con fallback seguro."""
-    path = os.path.join(r"C:\Windows\Fonts", filename)
-    if os.path.exists(path):
-        for f in bpy.data.fonts:
-            if f.filepath.lower() == path.lower():
-                return f
-        try:
-            return bpy.data.fonts.load(path)
-        except Exception:
-            pass
+    """Carga una fuente TrueType multiplataforma (Linux/macOS/Windows) con fallback seguro."""
+    alias_map = {
+        "bahnschrift.ttf": [
+            "bahnschrift.ttf",
+            "LiberationSans-Bold.ttf",
+            "DejaVuSans-Bold.ttf",
+            "NotoSans-Bold.ttf",
+        ],
+        "georgiai.ttf": [
+            "georgiai.ttf",
+            "LiberationSerif-Italic.ttf",
+            "DejaVuSerif-Italic.ttf",
+            "NotoSerif-Italic.ttf",
+        ],
+    }
+    names = alias_map.get(filename.lower(), [filename])
+    search_dirs = [
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/truetype/freefont",
+        "/Library/Fonts",
+        "/System/Library/Fonts",
+        r"C:\Windows\Fonts",
+    ]
+    for fname in names:
+        for d in search_dirs:
+            path = os.path.join(d, fname)
+            if os.path.exists(path):
+                for f in bpy.data.fonts:
+                    if os.path.normcase(f.filepath) == os.path.normcase(path):
+                        return f
+                try:
+                    return bpy.data.fonts.load(path)
+                except Exception:
+                    pass
     return bpy.data.fonts.get("Bfont Regular")
 
 
