@@ -3,3 +3,10 @@ __pycache__/
 *.blend1
 .DS_Store
 Thumbs.db
+
+# Local reference photos and audit/debug renders (never commit)
+blender/refs_local/
+blender/audit_out/
+blender/renders/
+node_modules/
+*.tmp

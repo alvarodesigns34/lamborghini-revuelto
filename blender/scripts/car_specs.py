@@ -66,10 +66,14 @@ DOOR_PIVOT_LEFT = (-0.83, +0.96, 0.70)
 DOOR_PIVOT_RIGHT = (+0.83, +0.96, 0.70)
 DOOR_OPEN_ROT_LEFT_DEG = (-53.0, +6.0, -13.0)
 
-# Rutas de las fotografías oficiales capturadas de lamborghini.com para planos ortográficos
-REF_IMG_SIDE = r"C:\Users\ÁLVARO\.gemini\antigravity\brain\44e62f10-db20-4d54-8bc1-7252fd7e3415\browser_sandbox\screenshots\step_90_shot_2.png"
-REF_IMG_FRONT = r"C:\Users\ÁLVARO\.gemini\antigravity\brain\44e62f10-db20-4d54-8bc1-7252fd7e3415\browser_sandbox\screenshots\step_97_shot_3.png"
-REF_IMG_REAR = r"C:\Users\ÁLVARO\.gemini\antigravity\brain\44e62f10-db20-4d54-8bc1-7252fd7e3415\browser_sandbox\screenshots\step_90_shot_1.png"
+# Rutas portables a las fotografias locales de referencia (ignoradas por git en blender/refs_local/)
+import os as _os
+_SCRIPT_DIR = _os.path.dirname(_os.path.abspath(__file__))
+REPO_ROOT = _os.path.abspath(_os.path.join(_SCRIPT_DIR, "..", ".."))
+REFS_LOCAL_DIR = _os.path.join(REPO_ROOT, "blender", "refs_local")
+REF_IMG_SIDE = _os.path.join(REFS_LOCAL_DIR, "ae_studio_03.jpg")
+REF_IMG_FRONT = _os.path.join(REFS_LOCAL_DIR, "ae_studio_10.jpg")
+REF_IMG_REAR = _os.path.join(REFS_LOCAL_DIR, "press_2026-Lamborghini-Revuelto-SV-Rear-Wallpaper.jpg")
 
 
 # =============================================================================

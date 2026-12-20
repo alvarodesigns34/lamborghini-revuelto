@@ -348,7 +348,8 @@ def export_web_glb(out_glb):
 
 if __name__ == "__main__":
     argv = sys.argv
-    out_path = argv[argv.index("--") + 1] if "--" in argv and len(argv) > argv.index("--") + 1 else (
-        r"C:\Users\ÁLVARO\.gemini\antigravity\scratch\Revuelto_SV_Black_Red\output\Revuelto_SV_Black_Red_v2\Lamborghini_Revuelto_SV_Black_Red.glb"
-    )
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, "..", ".."))
+    default_out = os.path.join(repo_root, "assets", "model", "Lamborghini_Revuelto_SV_Black_Red.glb")
+    out_path = argv[argv.index("--") + 1] if "--" in argv and len(argv) > argv.index("--") + 1 else default_out
     export_web_glb(out_path)
