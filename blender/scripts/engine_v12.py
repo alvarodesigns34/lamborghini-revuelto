@@ -249,15 +249,26 @@ def _build_v12_powertrain(col, mats):
                     bevel_width=0.0015,
                 )
 
-        # Placa central "Lamborghini" en aluminio/decal (0 FONT -> solido decal estanco!)
+        # Placa central "Lamborghini" a lo largo del plenum (0 FONT, u x v = +Z hacia arriba en ambos bancos!)
+        if side > 0:
+            # Lado derecho (+X): u = +Y (-1.23 -> -1.03), v = -X (+0.022 -> -0.022) => u x v = +Z!
+            plenum_corners = [
+                (side * 0.148 + 0.022, -1.23, 0.881),
+                (side * 0.148 + 0.022, -1.03, 0.869),
+                (side * 0.148 - 0.022, -1.03, 0.869),
+                (side * 0.148 - 0.022, -1.23, 0.881),
+            ]
+        else:
+            # Lado izquierdo (-X): u = -Y (-1.03 -> -1.23), v = +X (-0.022 -> +0.022) => u x v = +Z!
+            plenum_corners = [
+                (side * 0.148 - 0.022, -1.03, 0.869),
+                (side * 0.148 - 0.022, -1.23, 0.881),
+                (side * 0.148 + 0.022, -1.23, 0.881),
+                (side * 0.148 + 0.022, -1.03, 0.869),
+            ]
         create_decal_slab(
             f"V12_PlenumScriptDecal_{tag}",
-            [
-                (side * 0.148 - 0.032, -1.22, 0.878),
-                (side * 0.148 + 0.032, -1.22, 0.878),
-                (side * 0.148 + 0.032, -1.04, 0.867),
-                (side * 0.148 - 0.032, -1.04, 0.867),
-            ],
+            plenum_corners,
             thickness=0.002,
             col=col,
             mat=mats["white_lettering"],

@@ -79,7 +79,7 @@ def _build_single_scissor_door(side, col, mats, P, TAG):
         mat=mats["paint_black"],
         mirror_x=False,
         mirror_clip=False,
-        subsurf=1,
+        subsurf=2,
         solidify=0.0045,
         weighted_normal=True,
         preferred_dir=Vector((float(side), 0.0, 0.08)),

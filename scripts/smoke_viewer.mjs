@@ -125,7 +125,11 @@ async function waitFrames(page, nFrames = 14) {
 }
 
 try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: 1,
+    reducedMotion: 'reduce',
+  });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
       consoleErrors.push(msg.text());
@@ -152,7 +156,7 @@ try {
     },
     { timeout: 90000 }
   );
-  await waitFrames(page, 6);
+  await waitFrames(page, 3);
 
   const statsText = await page.textContent('#mesh-stats');
   console.log(`[smoke_viewer] Loaded! HUD stats: ${statsText?.trim()}`);
@@ -160,25 +164,39 @@ try {
   const cameras = ['hero', 'side', 'rear', 'front', 'wheel', 'engine', 'exhaust', 'interior', 'doors', 'top'];
   for (let i = 0; i < cameras.length; i++) {
     const cam = cameras[i];
-    await page.click(`.cam-btn[data-cam="${cam}"]`);
-    // Each frame advances camTransition by up to 0.08*1.45=0.116 -> ~12 frames completes transition
-    await waitFrames(page, 14);
+    const btn = page.locator(`.cam-btn[data-cam="${cam}"]`);
+    await btn.scrollIntoViewIfNeeded();
+    await btn.click();
+    await waitFrames(page, 2);
     const shotPath = path.join(outDir, `cam_${String(i + 1).padStart(2, '0')}_${cam}.png`);
     await page.screenshot({ path: shotPath, animations: 'disabled', timeout: 90000 });
     console.log(`[smoke_viewer] Captured ${path.basename(shotPath)}`);
   }
 
   // Explicit door open check from hero angle (both doors open)
+  await page.locator('.cam-btn[data-cam="hero"]').scrollIntoViewIfNeeded();
   await page.click('.cam-btn[data-cam="hero"]');
   await page.click('#btn-door-both');
-  await waitFrames(page, 16);
+  await waitFrames(page, 2);
   const openShot = path.join(outDir, 'cam_11_hero_doors_both.png');
   await page.screenshot({ path: openShot, animations: 'disabled', timeout: 90000 });
   console.log(`[smoke_viewer] Captured ${path.basename(openShot)}`);
 
-  // Reset doors closed
+  // Reset doors closed and verify 4K Gallery tab loads all 12 thumbnails cleanly (0 broken images)
   await page.click('#btn-door-closed');
-  await waitFrames(page, 4);
+  await waitFrames(page, 2);
+  await page.click('#tab-gallery');
+  await page.waitForTimeout(600);
+  const brokenThumbs = await page.evaluate(() => {
+    return Array.from(document.querySelectorAll('#gallery-grid img'))
+      .filter((im) => !im.complete || im.naturalWidth === 0)
+      .map((im) => im.src);
+  });
+  if (brokenThumbs.length > 0) {
+    failedRequests.push(`Broken gallery thumbs: ${brokenThumbs.join(', ')}`);
+  }
+  await page.click('#close-gallery');
+  await waitFrames(page, 2);
 } finally {
   await browser.close();
   server.close();

@@ -903,48 +903,57 @@ def _build_exterior_sculpted_accents(col, mats, P):
         closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
     )
 
-    # 4.4 FILETES ROSSO SV AUTENTICOS
-    v_upper_ctrl = [(p[0], p[1], p[2] - 0.010 * S.smoothstep(2.15, 2.415, p[1])) for p in S.BONNET_EDGE_PTS]
-    v_upper_pts = S.catmull_rom_chain(v_upper_ctrl, 24)
+    # 4.4 FILETES ROSSO SV AUTENTICOS (continuos y sin solapes sobre la piel Subsurf 2)
+    n_vu = Vector((0.28, 0.25, 0.92)).normalized()
+    v_upper_ctrl = [
+        (p[0] + n_vu.x * 0.004, p[1] + n_vu.y * 0.004, p[2] + n_vu.z * 0.004 - 0.010 * S.smoothstep(2.15, 2.415, p[1]))
+        for p in S.BONNET_EDGE_PTS
+    ]
+    v_upper_pts = S.catmull_rom_chain(v_upper_ctrl, 28)
     create_ribbon_strip(
         "Trim_RossoSV_FrontV_Upper",
         v_upper_pts,
-        [Vector((0.28, 0.25, 0.92)).normalized() for _ in v_upper_pts],
-        half_width=0.0055, thickness=0.0040, collection=col, mat=mats["paint_red"], mirror_x=True,
+        [n_vu for _ in v_upper_pts],
+        half_width=0.0068, thickness=0.0048, collection=col, mat=mats["paint_red"], mirror_x=True,
     )
 
     v_lower_pts = S.catmull_rom_chain([
-        (0.365, +2.415, 0.418),
-        (0.555, +2.355, 0.340),
-        (0.765, +2.275, 0.248),
-        (0.935, +2.195, 0.168),
-        (0.965, +2.060, 0.156),
-    ], 20)
+        (0.365, +2.417, 0.420),
+        (0.556, +2.357, 0.342),
+        (0.767, +2.277, 0.250),
+        (0.937, +2.197, 0.170),
+        (0.967, +2.060, 0.158),
+    ], 22)
     create_ribbon_strip(
         "Trim_RossoSV_FrontV_Lower",
         v_lower_pts,
         [Vector((0.35, 0.88, 0.32)).normalized() for _ in v_lower_pts],
-        half_width=0.0055, thickness=0.0040, collection=col, mat=mats["paint_red"], mirror_x=True,
+        half_width=0.0064, thickness=0.0045, collection=col, mat=mats["paint_red"], mirror_x=True,
     )
 
-    roof_red_pts = S.catmull_rom_chain([
-        (0.756, +1.300, 0.790),
-        (0.693, +0.960, 0.932),
-        (0.619, +0.600, 1.058),
-        (0.557, +0.240, 1.134),
-        (0.546, -0.040, 1.146),
-        (0.553, -0.360, 1.138),
-        (0.576, -0.700, 1.100),
-        (0.555, -1.060, 1.045),
-        (0.575, -1.420, 0.986),
-        (0.605, -1.780, 0.928),
-        (0.628, -2.060, 0.884),
-    ], 36)
+    n_rb = Vector((0.42, 0.05, 0.90)).normalized()
+    roof_red_ctrl = [
+        (0.758, +1.300, 0.793),
+        (0.695, +0.960, 0.935),
+        (0.621, +0.600, 1.061),
+        (0.559, +0.240, 1.137),
+        (0.548, -0.040, 1.149),
+        (0.555, -0.360, 1.141),
+        (0.578, -0.700, 1.103),
+        (0.558, -1.060, 1.048),
+        (0.578, -1.420, 0.989),
+        (0.608, -1.780, 0.931),
+        (0.631, -2.060, 0.887),
+    ]
+    roof_red_pts = S.catmull_rom_chain(
+        [(p[0] + n_rb.x * 0.0035, p[1], p[2] + n_rb.z * 0.0035) for p in roof_red_ctrl],
+        40,
+    )
     create_ribbon_strip(
         "Trim_RossoSV_RoofButtress_Line",
         roof_red_pts,
-        [Vector((0.42, 0.05, 0.90)).normalized() for _ in roof_red_pts],
-        half_width=0.0050, thickness=0.0038, collection=col, mat=mats["paint_red"], mirror_x=True,
+        [n_rb for _ in roof_red_pts],
+        half_width=0.0058, thickness=0.0044, collection=col, mat=mats["paint_red"], mirror_x=True,
     )
 
     skirt_red_pts = S.catmull_rom_chain(S.SIDE_SKIRT_REDLINE_PTS, 28)
@@ -981,7 +990,7 @@ def build_exterior_body(root_col, mats):
     )
     create_manifold_panel_from_bmesh(
         "Body_Continuous_ClassA_Shell", bm_main, col, mat=mats["paint_black"],
-        mirror_x=True, mirror_clip=True, subsurf=1, solidify=0.0045, weighted_normal=True,
+        mirror_x=True, mirror_clip=True, subsurf=2, solidify=0.0045, weighted_normal=True,
     )
 
     bm_bonnet = extract_panel_bmesh(
@@ -990,7 +999,7 @@ def build_exterior_body(root_col, mats):
     )
     create_manifold_panel_from_bmesh(
         "Body_Bonnet_Arrow_Panel", bm_bonnet, col, mat=mats["paint_black"],
-        mirror_x=True, mirror_clip=True, subsurf=1, solidify=0.0040, weighted_normal=True,
+        mirror_x=True, mirror_clip=True, subsurf=2, solidify=0.0040, weighted_normal=True,
         preferred_dir=Vector((0.0, 0.25, 0.96)),
     )
 
