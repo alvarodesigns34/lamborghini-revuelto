@@ -172,7 +172,7 @@ def build_audit_views(include_interior=False):
     if include_interior:
         views.extend([
             ("interior_dash",  {"loc": (-1.35, -0.20, 1.02), "target": (+0.05, +0.35, 0.58), "lens_mm": 26.0, "open_left": True}),
-            ("interior_seats", {"loc": (-1.22, +0.55, 0.88), "target": (+0.18, -0.32, 0.56), "lens_mm": 26.0, "open_left": True}),
+            ("interior_seats", {"loc": (-1.15, +0.12, 0.72), "target": (+0.18, -0.35, 0.56), "lens_mm": 24.0, "open_left": True}),
         ])
     return views
 
