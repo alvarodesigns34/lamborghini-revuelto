@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Lamborghini Revuelto SV V12 — Visor 3D Interactivo &amp; Galería 4K</title>
-  <meta name="description" content="Modelo 3D de alta fidelidad del Lamborghini Revuelto SV V12 Black & Red (747.648 triángulos, PBR completo) con visor interactivo en tiempo real y renders Cycles 4K UHD." />
+  <meta name="description" content="Réplica 3D procedural Clase-A del Lamborghini Revuelto SV (2026) Negro Obsidiana, fibra de carbono 2x2 y Rosso SV con visor interactivo WebGL Three.js y galería Cycles 4K UHD." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='8,6 56,6 58,38 32,60 6,38' fill='%23111216' stroke='%23e11d24' stroke-width='4'/%3E%3Ctext x='32' y='40' font-family='sans-serif' font-weight='700' font-size='22' fill='%23ffffff' text-anchor='middle'%3ESV%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
@@ -28,7 +29,7 @@
     <div class="loader-card">
       <div class="loader-badge">LAMBORGHINI · SANT'AGATA</div>
       <h1 class="loader-title">REVUELTO <span class="accent">SV</span></h1>
-      <p class="loader-sub">Cargando modelo 3D de máxima fidelidad (747.648 triángulos · PBR glTF 2.0)</p>
+      <p class="loader-sub">Cargando modelo 3D Clase-A (222.740 triángulos · Meshopt + WebP · 4,71 MB)</p>
       <div class="progress-track">
         <div id="progress-bar" class="progress-bar"></div>
       </div>
@@ -78,9 +79,9 @@
       </div>
       <div class="slider-row">
         <label for="exposure-slider">Exposición</label>
-        <span id="exposure-val">1.15</span>
+        <span id="exposure-val">1.25</span>
       </div>
-      <input id="exposure-slider" type="range" min="0.65" max="2.10" step="0.05" value="1.15" />
+      <input id="exposure-slider" type="range" min="0.65" max="2.10" step="0.05" value="1.25" />
     </div>
 
     <div class="panel-section">
@@ -106,7 +107,7 @@
     </div>
 
     <div class="panel-footer">
-      <span id="mesh-stats">747.648 tris · 607 piezas · 43 PBR</span>
+      <span id="mesh-stats">222.740 tris · 328 piezas · 40 PBR</span>
     </div>
   </aside>
 
@@ -141,7 +142,7 @@
     <div class="modal-inner">
       <div class="modal-head">
         <div>
-          <div class="brand-tag">CYCLES OPTIX · 3840 × 2160 · 256 SPP + OIDN</div>
+          <div class="brand-tag">CYCLES · 3840 × 2160 (4K UHD) · ADAPTIVE SAMPLING + OIDN</div>
           <h2>Galería de Renders 4K UHD &amp; Superposición Ortográfica</h2>
         </div>
         <button id="close-gallery" class="close-btn">Volver al 3D</button>
@@ -169,7 +170,7 @@
     <div class="modal-inner specs-inner">
       <div class="modal-head">
         <div>
-          <div class="brand-tag">MODELADO PROPIO EN BLENDER 5.2 LTS · SIN MCP</div>
+          <div class="brand-tag">PIPELINE PROCEDURAL PYTHON · BLENDER 5.2.6 LTS</div>
           <h2>Especificaciones, Verificación y Descargas</h2>
         </div>
         <button id="close-specs" class="close-btn">Volver al 3D</button>
@@ -180,41 +181,41 @@
           <h3>Dimensiones verificadas (1:1)</h3>
           <ul>
             <li><span>Batalla (entre ejes)</span><strong>2.779 mm</strong></li>
+            <li><span>Longitud BBox modelo (oficial 4.944)</span><strong>4.937 mm</strong></li>
             <li><span>Ancho con retrovisores</span><strong>2.266 mm</strong></li>
             <li><span>Ancho carrocería trasera</span><strong>2.038 mm</strong></li>
-            <li><span>Altura techo / con alerón SV</span><strong>1.168 / 1.214 mm</strong></li>
-            <li><span>Longitud BBox modelo</span><strong>4.790 mm</strong></li>
-            <li><span>Stagger ruedas</span><strong>20×9.5J / 21×12J</strong></li>
-            <li><span>Neumáticos</span><strong>265/35 ZR20 · 345/30 ZR21</strong></li>
+            <li><span>Altura techo medida (oficial 1.162)</span><strong>1.157 mm</strong></li>
+            <li><span>Llantas 3D-Superlight Dromos</span><strong>20×9,5J / 21×12J</strong></li>
+            <li><span>Neumáticos Bridgestone Potenza Race R</span><strong>265/35 ZR20 · 345/30 ZR21</strong></li>
             <li><span>Frenos CCM-R Plus</span><strong>420×40 / 410×32 mm</strong></li>
           </ul>
         </div>
 
         <div class="spec-card">
-          <h3>Arquitectura del Modelo 3D</h3>
+          <h3>Arquitectura &amp; QA del Modelo 3D</h3>
           <ul>
-            <li><span>Poligonado web (sin compresión destructiva)</span><strong>747.648 triángulos</strong></li>
-            <li><span>Objetos organizados</span><strong>607 piezas del vehículo</strong></li>
-            <li><span>Materiales PBR glTF 2.0</span><strong>43 materiales + 18 texturas</strong></li>
-            <li><span>Pintura principal</span><strong>Negro Obsidiana + micro-flakes</strong></li>
-            <li><span>Compuestos</span><strong>Carbono 2×2 Glossy / Satin</strong></li>
-            <li><span>Tapicería cabina</span><strong>Cuero + Alcantara Q-Citura</strong></li>
+            <li><span>Poligonado evaluado</span><strong>222.740 triángulos</strong></li>
+            <li><span>Objetos organizados</span><strong>328 mallas + 2 pivotes</strong></li>
+            <li><span>Calidad de malla (mesh_qa.py)</span><strong>0 no-manifold · 0 huecos</strong></li>
+            <li><span>Materiales &amp; texturas glTF 2.0</span><strong>40 PBR · 22 WebP (12/12 NRM RGB)</strong></li>
+            <li><span>Compresión web glTF</span><strong>EXT_meshopt_compression + WebP</strong></li>
+            <li><span>Pintura principal</span><strong>Negro Obsidiana + clearcoat</strong></li>
             <li><span>Cinemática</span><strong>Puertas de tijera L/R articuladas</strong></li>
-            <li><span>Motorización modelada</span><strong>V12 6.5L + escudos dorados + E-DCT</strong></li>
+            <li><span>Motorización modelada</span><strong>V12 6.5L (1.065 CV comb.) + E-DCT</strong></li>
           </ul>
         </div>
 
         <div class="spec-card">
           <h3>Descargar archivos originales</h3>
           <p class="spec-note">
-            Todos los activos completos están incluidos en este repositorio sin pérdida de calidad:
+            Activos completos generados 100 % por código Python desde <code>blender/scripts/build_all.py</code> y verificados automáticamente:
           </p>
           <div class="download-links">
             <a class="dl-btn primary" href="./assets/model/Lamborghini_Revuelto_SV_Black_Red.glb" download>
-              Descargar Modelo 3D (.GLB · 18,3 MB)
+              Descargar Modelo 3D (.GLB · 4,71 MB)
             </a>
             <a class="dl-btn" href="./blender/Lamborghini_Revuelto_SV_Black_Red.blend" download>
-              Descargar Proyecto Blender (.BLEND · 3,0 MB)
+              Descargar Proyecto Blender (.BLEND · 4,11 MB)
             </a>
             <a class="dl-btn" href="./assets/renders/Render_Ortho_Side_Overlay.png" target="_blank" rel="noopener">
               Ver Superposición Ortográfica 1:1 (4K)

@@ -18,11 +18,13 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-OUT_DIR = os.path.dirname(SCRIPT_DIR)
-RENDERS_DIR = os.path.join(OUT_DIR, "renders")
-CYCLES_DIR = os.path.join(RENDERS_DIR, "cycles")
-BLEND_PATH = os.path.join(OUT_DIR, "Lamborghini_Revuelto_SV_Black_Red.blend")
-GLB_PATH = os.path.join(OUT_DIR, "Lamborghini_Revuelto_SV_Black_Red.glb")
+REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
+BLENDER_DIR = os.path.join(REPO_ROOT, "blender")
+RENDERS_DIR = os.path.join(REPO_ROOT, "assets", "renders")
+THUMBS_DIR = os.path.join(RENDERS_DIR, "thumbs")
+CYCLES_DIR = os.path.join(BLENDER_DIR, "audit_out", "cycles")
+BLEND_PATH = os.path.join(BLENDER_DIR, "Lamborghini_Revuelto_SV_Black_Red.blend")
+GLB_PATH = os.path.join(REPO_ROOT, "assets", "model", "Lamborghini_Revuelto_SV_Black_Red.glb")
 
 from mesh_utils import clear_scene, get_or_create_collection
 from ortho_refs import build_ortho_reference_planes, render_ortho_side_overlay
@@ -36,53 +38,78 @@ from interior_cockpit import build_interior_cockpit
 from studio_lighting import build_studio_and_cameras, configure_cycles_render
 
 
+def _pack_procedural_images_only():
+    """Empaqueta solo las texturas procedurales propias del vehiculo y purga referencias externas."""
+    refs_dir_norm = os.path.normpath(os.path.join(BLENDER_DIR, "refs_local"))
+    for img in list(bpy.data.images):
+        fp = os.path.normpath(bpy.path.abspath(img.filepath)) if img.filepath else ""
+        if (fp and fp.startswith(refs_dir_norm)) or img.name.startswith("step_") or img.name.startswith("OrthoRef"):
+            if img.packed_file is not None:
+                try:
+                    img.unpack(method='REMOVE')
+                except Exception:
+                    pass
+            if img.users == 0:
+                bpy.data.images.remove(img)
+            continue
+        if img.source == 'GENERATED' or img.name.startswith("Tex_"):
+            try:
+                if img.packed_file is None:
+                    img.pack()
+            except Exception as e:
+                print(f"[Aviso] No se pudo empaquetar {img.name}: {e}")
+
+
 def build_complete_scene():
     t0 = time.time()
     print("=" * 74)
-    print("CONSTRUYENDO LAMBORGHINI REVUELTO SV — BLACK & RED (v2)")
+    print("CONSTRUYENDO LAMBORGHINI REVUELTO SV — BLACK & RED")
     print("=" * 74)
 
     clear_scene()
     root_col = get_or_create_collection("Lamborghini_Revuelto_SV_v2")
 
-    print("[0/7] Generando planos ortográficos calibrados a escala 1:1...")
+    print("[0/7] Generando planos ortográficos calibrados a escala 1:1 (refs locales)...")
     _, cam_ortho, _ = build_ortho_reference_planes(root_col)
 
-    print("[1/7] Creando materiales PBR v2 y texturas empaquetadas...")
+    print("[1/7] Creando materiales PBR y texturas procedurales...")
     mats = create_all_materials()
 
-    print("[2/7] Modelando carrocería Clase-A cab-forward en Negro Obsidiana...")
+    print("[2/7] Modelando carrocería exterior...")
     build_exterior_body(root_col, mats)
 
-    print("[3/7] Modelando puertas de tijera multicapa, cristales 5 mm y espejos...")
+    print("[3/7] Modelando puertas de tijera, cristales y espejos...")
     _, piv_l, piv_r = build_doors_and_glass(root_col, mats)
 
-    print("[4/7] Modelando frontal Y-LED, splitter Omega, alerón biplano, escapes hex y difusor...")
+    print("[4/7] Modelando aerodinámica SV, ópticas, alerón, escapes y difusor...")
     build_aero_sv(root_col, mats)
 
-    print("[5/7] Modelando 4 llantas Monolocker 20\"/21\", lettering Bridgestone y frenos CCM-R Plus...")
+    print("[5/7] Modelando ruedas, neumáticos y frenos CCM-R Plus...")
     build_all_wheels_and_brakes(root_col, mats)
 
-    print("[6/7] Modelando motor V12 6.5L detallado e interior Pilota diferenciado...")
+    print("[6/7] Modelando motor V12 6.5L e interior...")
     build_v12_engine_bay(root_col, mats)
     build_interior_cockpit(root_col, mats)
 
-    print("[7/7] Configurando estudio arquitectónico con Light Linking, softboxes y cámaras A..K...")
+    print("[7/7] Configurando estudio, iluminación y cámaras A..K...")
     cams = build_studio_and_cameras(root_col)
 
     set_door_open_state(piv_l, open_left=False)
-    try:
-        bpy.ops.file.pack_all()
-    except Exception as e:
-        print(f"[Aviso] pack_all: {e}")
+    _pack_procedural_images_only()
 
-    print(f"Escena v2 construida en {time.time() - t0:.2f} s | Objetos: {len(bpy.data.objects)}")
+    print(f"Escena construida en {time.time() - t0:.2f} s | Objetos: {len(bpy.data.objects)}")
     return cams, cam_ortho, piv_l, piv_r
 
 
 def save_blend(path=BLEND_PATH):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=path)
+    # Remove any unreferenced external reference images before saving
+    refs_dir_norm = os.path.normpath(os.path.join(BLENDER_DIR, "refs_local"))
+    for img in list(bpy.data.images):
+        fp = os.path.normpath(bpy.path.abspath(img.filepath)) if img.filepath else ""
+        if (fp and fp.startswith(refs_dir_norm)) or img.name.startswith("step_"):
+            bpy.data.images.remove(img)
+    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True)
     print(f"[Guardado] {path}")
 
 
@@ -100,34 +127,39 @@ def render_views(cams, piv_l, out_folder, views_list, res_x, res_y, samples):
         fpath = os.path.join(out_folder, filename)
         scene.render.filepath = fpath
         t1 = time.time()
-        print(f"[Render] {filename} ({res_x}x{res_y}, {samples} spp, puerta={open_door})...")
+        print(f"[Render] {filename} ({res_x}x{res_y}, {samples} spp, puerta={open_door})...", flush=True)
         bpy.ops.render.render(write_still=True)
-        print(f"         Listo en {time.time() - t1:.1f} s")
+        print(f"         Listo en {time.time() - t1:.1f} s", flush=True)
 
     set_door_open_state(piv_l, open_left=False)
     scene.camera = cams["Render_A_Hero"]
 
 
 def export_glb(path=GLB_PATH):
-    print(f"[Export] Exportando vehículo v2 a GLB: {path}")
-    bpy.ops.object.select_all(action='DESELECT')
-    exclude_cols = {"00_Ortho_References", "07_Studio_Environment", "08_Studio_Lighting", "09_Cameras"}
-    for obj in bpy.data.objects:
-        if any(c.name in exclude_cols for c in obj.users_collection):
-            continue
-        if obj.type in ('MESH', 'EMPTY', 'FONT'):
-            obj.select_set(True)
+    print(f"[Export] Exportando vehículo a GLB: {path}", flush=True)
+    from export_web_glb import export_web_glb
+    export_web_glb(path)
+
+
+def generate_thumbnails(renders_dir=RENDERS_DIR, thumbs_dir=THUMBS_DIR, width=640, height=360, quality=88):
+    """Genera miniaturas JPEG 16:9 optimizadas para la galería web a partir de los 12 PNG 4K."""
     try:
-        bpy.ops.export_scene.gltf(
-            filepath=path,
-            export_format='GLB',
-            use_selection=True,
-            export_apply=True,
-            export_materials='EXPORT',
-        )
-        print(f"[Export] GLB v2 generado correctamente: {path}")
-    except Exception as e:
-        print(f"[Aviso] Error exportando GLB: {e}")
+        from PIL import Image
+    except ImportError:
+        print("[Aviso Thumbs] Pillow no disponible; omitiendo generación automática de miniaturas.")
+        return
+    os.makedirs(thumbs_dir, exist_ok=True)
+    count = 0
+    for fname in sorted(os.listdir(renders_dir)):
+        if not fname.lower().endswith(".png"):
+            continue
+        src = os.path.join(renders_dir, fname)
+        dst = os.path.join(thumbs_dir, os.path.splitext(fname)[0] + ".jpg")
+        im = Image.open(src).convert("RGB")
+        im = im.resize((width, height), Image.Resampling.LANCZOS)
+        im.save(dst, "JPEG", quality=quality, optimize=True, progressive=True)
+        count += 1
+    print(f"[Thumbs] Generadas {count} miniaturas ({width}x{height} JPG q={quality}) en {thumbs_dir}", flush=True)
 
 
 def parse_args():
@@ -139,7 +171,10 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["build_only", "cycle", "final"], default="cycle")
     p.add_argument("--tag", default="c1")
-    p.add_argument("--only", default="", help="Lista separada por comas de letras de vista (ej. B,G,K) para verificación rápida")
+    p.add_argument("--only", default="", help="Lista separada por comas de letras de vista (ej. B,G,K o OVERLAY)")
+    p.add_argument("--samples", type=int, default=0, help="Override Cycles sample count")
+    p.add_argument("--width", type=int, default=0, help="Override render width")
+    p.add_argument("--height", type=int, default=0, help="Override render height")
     return p.parse_args(argv)
 
 
@@ -148,20 +183,23 @@ def main():
     cams, cam_ortho, piv_l, piv_r = build_complete_scene()
 
     if args.mode == "build_only":
-        configure_cycles_render(res_x=3840, res_y=2160, samples=288, use_gpu=True)
+        configure_cycles_render(res_x=3840, res_y=2160, samples=args.samples or 96, use_gpu=True)
         save_blend(BLEND_PATH)
         return
 
     if args.mode == "cycle":
-        configure_cycles_render(res_x=1280, res_y=720, samples=48, use_gpu=True)
+        rw = args.width or 1280
+        rh = args.height or 720
+        spp = args.samples or 48
+        configure_cycles_render(res_x=rw, res_y=rh, samples=spp, use_gpu=True)
         save_blend(BLEND_PATH)
-        # Mínimo 11 vistas por ciclo + superposición ortográfica lateral exacta!
         cycle_views = [
             ("Render_A_Hero", False, f"{args.tag}_A_Hero.png"),
             ("Render_B_Side", False, f"{args.tag}_B_Side.png"),
             ("Render_C_Rear3Q", False, f"{args.tag}_C_Rear3Q.png"),
             ("Render_D_FrontDetail", False, f"{args.tag}_D_FrontDetail.png"),
             ("Render_E_InteriorEngine", True, f"{args.tag}_E_DoorOpen.png"),
+            ("Render_F_EngineDetail", False, f"{args.tag}_F_EngineDetail.png"),
             ("Render_G_WheelDetail", False, f"{args.tag}_G_WheelDetail.png"),
             ("Render_H_HeadlightDetail", False, f"{args.tag}_H_HeadlightDetail.png"),
             ("Render_I_InteriorDetail", True, f"{args.tag}_I_InteriorDetail.png"),
@@ -171,14 +209,17 @@ def main():
         if args.only:
             wanted = {s.strip().upper() for s in args.only.split(",") if s.strip()}
             cycle_views = [v for v in cycle_views if v[2].split("_")[1].upper() in wanted]
-            render_views(cams, piv_l, CYCLES_DIR, cycle_views, res_x=1280, res_y=720, samples=48)
+            render_views(cams, piv_l, CYCLES_DIR, cycle_views, res_x=rw, res_y=rh, samples=spp)
         else:
-            render_views(cams, piv_l, CYCLES_DIR, cycle_views, res_x=1280, res_y=720, samples=48)
+            render_views(cams, piv_l, CYCLES_DIR, cycle_views, res_x=rw, res_y=rh, samples=spp)
             render_ortho_side_overlay(cam_ortho, os.path.join(CYCLES_DIR, f"{args.tag}_Ortho_Side_Overlay.png"), res_x=1600, res_y=900)
         save_blend(BLEND_PATH)
 
     elif args.mode == "final":
-        configure_cycles_render(res_x=3840, res_y=2160, samples=256, use_gpu=True)
+        rw = args.width or 3840
+        rh = args.height or 2160
+        spp = args.samples or 256
+        configure_cycles_render(res_x=rw, res_y=rh, samples=spp, use_gpu=True)
         save_blend(BLEND_PATH)
         final_views = [
             ("Render_A_Hero", False, "Render_A_Hero_Front_3Q.png"),
@@ -193,10 +234,22 @@ def main():
             ("Render_J_ExhaustDetail", False, "Render_J_Exhaust_Diffuser_Detail.png"),
             ("Render_K_EngineV12Detail", False, "Render_K_Engine_V12_Detail.png"),
         ]
-        render_views(cams, piv_l, RENDERS_DIR, final_views, res_x=3840, res_y=2160, samples=256)
-        render_ortho_side_overlay(cam_ortho, os.path.join(RENDERS_DIR, "Render_Ortho_Side_Overlay.png"), res_x=3840, res_y=2160)
-        save_blend(BLEND_PATH)
-        export_glb(GLB_PATH)
+        if args.only:
+            wanted = {s.strip().upper() for s in args.only.split(",") if s.strip()}
+            sel_views = [v for v in final_views if v[2].split("_")[1].upper() in wanted]
+            if sel_views:
+                render_views(cams, piv_l, RENDERS_DIR, sel_views, res_x=rw, res_y=rh, samples=spp)
+            if "OVERLAY" in wanted:
+                render_ortho_side_overlay(cam_ortho, os.path.join(RENDERS_DIR, "Render_Ortho_Side_Overlay.png"), res_x=rw, res_y=rh)
+            if "GLB" in wanted:
+                export_glb(GLB_PATH)
+            generate_thumbnails(RENDERS_DIR, THUMBS_DIR)
+        else:
+            render_views(cams, piv_l, RENDERS_DIR, final_views, res_x=rw, res_y=rh, samples=spp)
+            render_ortho_side_overlay(cam_ortho, os.path.join(RENDERS_DIR, "Render_Ortho_Side_Overlay.png"), res_x=rw, res_y=rh)
+            generate_thumbnails(RENDERS_DIR, THUMBS_DIR)
+            save_blend(BLEND_PATH)
+            export_glb(GLB_PATH)
 
 
 if __name__ == "__main__":
