@@ -192,7 +192,10 @@ def lerp(a, b, t):
 
 
 def smoothstep(edge0, edge1, x):
-    t = max(0.0, min(1.0, (x - edge0) / max(edge1 - edge0, 1e-6)))
+    diff = edge1 - edge0
+    if abs(diff) < 1e-6:
+        return 0.0
+    t = max(0.0, min(1.0, (x - edge0) / diff))
     return t * t * (3.0 - 2.0 * t)
 
 

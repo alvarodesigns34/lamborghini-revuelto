@@ -256,15 +256,15 @@ def _run_raycast_gap_checks(mesh_records):
                 z = 0.26 + zi * (0.48 / 6.0)
                 rays_side_intake.append(((side * 1.40, y, z), (-side, -0.15, 0.0)))
 
-    # 4. Door front seam & A-pillar lower triangle (both sides, Y in [+0.86..+1.26], Z in [0.24..0.80])
+    # 4. Door front seam & A-pillar lower triangle (both sides, Y in [+0.86..+1.26], Z in [0.24..0.72])
+    #    Stay strictly below the calibrated real door beltline (0.736 m) so rays test body/door seams, not side window glass!
     rays_front_door = []
     for side in (-1.0, +1.0):
         for yi in range(7):
             y = 0.86 + yi * (0.40 / 6.0)
             for zi in range(7):
-                z = 0.24 + zi * (0.54 / 6.0)
-                # Stay below the slanted windshield/A-pillar line (approx z_max = 0.76 + (1.26 - y)*0.32)
-                if z < 0.74 + max(0.0, 1.24 - y) * 0.26:
+                z = 0.24 + zi * (0.48 / 6.0)
+                if z <= 0.725:
                     rays_front_door.append(((side * 1.40, y, z), (-side, 0.0, 0.0)))
 
     # 5. Bonnet-to-nose & front intakes (looking from +Y toward -Y across X in [-0.82..+0.82], Z in [0.18..0.52])
