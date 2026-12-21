@@ -1,786 +1,1008 @@
 # -*- coding: utf-8 -*-
 """
-Carrocería Clase-A exterior v2 del Lamborghini Revuelto SV.
-Reconstruida sobre las cotas fotogramétricas exactas (calibrated_side/front/rear_grid):
-  - Cuña baja con cabina adelantada (base parabrisas en Y = +1.28 m!)
-  - Capó largo shark-nose Y = +2.548 m en NEGRO OBSIDIANA METÁLICO unificado (nunca gris plata!)
-  - Techo bajo, largo y plano Z = 1.162 m en NEGRO OBSIDIANA METÁLICO con clearcoat
-  - Aletas delanteras bajas (Z_cima = 0.758 m) con paso de rueda ceñido 20" (holgura 21 mm)
-  - Aletas traseras musculosas con paso de rueda 21" visiblemente mayor y rampa Venturi 20°!
+body_exterior.py — Piel exterior continua Clase-A (Fase 2, iter 2) para el
+Lamborghini Revuelto SV (Super Veloce, 2026).
+
+Refinamientos Clase-A respecto a iter 1:
+  - Toma lateral en paralelogramo inclinado a 45 deg fiel a ae_studio_09.jpg
+    (corte trasero de puerta en flecha + proa diagonal saliente de la aleta trasera)
+  - Aletas delanteras y capo tensos/facetados estilo Centro Stile (pliegues afilados
+    en borde de capo, power-domes, cresta de aleta y proa shark-nose a Z=0.398 m)
+  - Pasos de rueda 20"/21" abiertos limpiamente hacia la llanta (boveda hueca en C
+    sin disco plano tapando el neumatico!) y flanges de arco estrictamente en -X
+  - Triangulo superior de toma de aire en hombro tras la vela del pilar B
+  - 0 aristas no-manifold, 0 caras degeneradas, 0 normales invertidas, 0 huecos raycast.
 """
 import math
 import bpy
+import bmesh
 import numpy as np
+from mathutils import Vector
 
 import car_specs as S
 from mesh_utils import (
     get_or_create_collection,
-    create_patch_from_grid,
-    create_extruded_profile,
+    create_manifold_panel_from_bmesh,
+    extrude_panel_hem_flanges,
     create_lofted_solid,
     create_beveled_box,
+    create_ribbon_strip,
+    orient_open_sheet_outward,
+    clean_bmesh,
 )
 
 
 # =============================================================================
-# 1. CAPÓ LARGO SHARK-NOSE EN NEGRO OBSIDIANA METÁLICO + NARIZ INFERIOR
+# 1. ESTACIONES LONGITUDINALES Y MALLA MAESTRA CONTINUA (36 x 17)
 # =============================================================================
-def build_bonnet(col, mats):
-    n_v = 24
-    c_center = S.catmull_rom_chain(S.CENTER_BONNET_PTS, n_v)
-    c_edge = S.catmull_rom_chain(S.BONNET_EDGE_PTS, n_v)
+Y_STATIONS = [
+    +2.532,  # 0  Punta afilada shark-nose (centro Z=0.398)
+    +2.435,  # 1  Escudo frontal / vertice interior V
+    +2.325,  # 2  Cavidad optica interior
+    +2.190,  # 3  Esquina superior exterior sobre optica
+    +2.035,  # 4  Aleta delantera zona frontal
+    +1.880,  # 5  Delante de paso de rueda 20"
+    +1.760,  # 6  Labio anterior paso de rueda 20"
+    +1.675,  # 7  Arco delantero ~39 deg
+    +1.545,  # 8  Arco delantero ~65 deg
+    +1.390,  # 9  Eje delantero (+1.3895 m)
+    +1.300,  # 10 Base pilar A / corte trasero capo
+    +1.165,  # 11 Arco delantero ~127 deg
+    +1.019,  # 12 Labio posterior paso de rueda 20"
+    +0.955,  # 13 Linea de corte anterior de puerta
+    +0.760,  # 14 Fin carena rueda delantera / inicio pliegue diagonal puerta
+    +0.560,  # 15 Mitad delantera puerta / parabrisas
+    +0.390,  # 16 Zona superior parabrisas
+    +0.260,  # 17 Borde superior parabrisas / inicio techo doble-burbuja
+    +0.040,  # 18 Corona maxima techo doble-burbuja (1.162 m en X=+-0.32)
+    -0.160,  # 19 Techo zona media-trasera
+    -0.360,  # 20 Corte trasero de puerta (en flecha inclinada en j=8..14!)
+    -0.480,  # 21 Vertice trasero ventanilla / inicio vela pilar B
+    -0.610,  # 22 Garganta toma lateral / vela pilar B trasera
+    -0.740,  # 23 Fin techo / inicio vano motor y contrafuertes
+    -0.840,  # 24 Proa diagonal saliente de la aleta trasera (inclinada 45 deg!)
+    -0.993,  # 25 Labio anterior paso de rueda trasero 21"
+    -1.105,  # 26 Arco trasero ~44 deg
+    -1.245,  # 27 Arco trasero ~69 deg
+    -1.390,  # 28 Eje trasero (-1.3895 m) / cadera maxima X=1.019 m (2.038 m)
+    -1.545,  # 29 Arco trasero ~113 deg
+    -1.685,  # 30 Arco trasero ~138 deg
+    -1.786,  # 31 Labio posterior paso de rueda 21"
+    -1.915,  # 32 Zona borde de ataque aleron SV
+    -2.035,  # 33 Estrechamiento cubierta trasera
+    -2.135,  # 34 Esquina superior zaga sobre piloto Y
+    -2.230,  # 35 Borde posterior superior zaga
+]
 
-    grid = []
-    u_fracs = [0.0, 0.22, 0.46, 0.72, 0.90, 1.0]
-    for uf in u_fracs:
-        row = []
-        for j in range(n_v):
-            t_long = j / (n_v - 1)
-            pc = c_center[j]
-            pe = c_edge[j]
-            x = pc[0] + (pe[0] - pc[0]) * uf
-            y = pc[1] + (pe[1] - pc[1]) * (uf ** 1.08)
-            z_lin = pc[2] + (pe[2] - pc[2]) * (uf ** 0.90)
-            # Escultura de doble nervadura en V limpia en Negro Obsidiana Metálico
-            ridge = 0.011 * math.sin(uf * math.pi) * (0.25 + 0.75 * math.sin(t_long * math.pi))
-            if abs(uf - 0.46) < 0.05:
-                ridge += 0.010 * (0.20 + 0.80 * t_long)
-            row.append(np.array([x, y, z_lin + ridge]))
-        grid.append(row)
+N_I = len(Y_STATIONS)   # 36
+N_J = 17                # 0..16
 
-    # Capó completo en NEGRO OBSIDIANA METÁLICO con clearcoat (coherencia cromática total!)
-    bonnet = create_patch_from_grid(
-        "Body_Bonnet_ObsidianBlack",
-        grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={2: 0.42, 5: 0.92},
-        crease_v={0: 0.95, -1: 0.85},
-        flange_depth=0.014,
-        flange_sides=('u1', 'v0', 'v1'),
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=2,
-        solidify=0.005,
-    )
 
-    # Labio inferior del morro shark-nose (voladizo afilado que cubre el conducto central Omega)
-    nose_grid = []
-    n_x = 14
-    for row_idx in range(4):
-        row = []
-        for ix in range(n_x):
-            ux = ix / (n_x - 1)
-            if ux < 0.56:
-                f = ux / 0.56
-                top_p = c_center[0] * (1.0 - f) + c_edge[0] * f
+def _sample_master_curves():
+    return {
+        "c_bonnet": S.catmull_rom_chain(S.CENTER_BONNET_PTS, 48),
+        "c_ws": S.catmull_rom_chain(S.CENTER_WINDSHIELD_PTS, 48),
+        "c_roof": S.catmull_rom_chain(S.CENTER_ROOF_PTS, 48),
+        "bonnet_edge": S.catmull_rom_chain(S.BONNET_EDGE_PTS, 48),
+        "roof_rail": S.catmull_rom_chain(S.ROOF_RAIL_PTS, 64),
+        "buttress": S.catmull_rom_chain(S.BUTTRESS_OUTER_RIDGE_PTS, 48),
+        "fender_f": S.catmull_rom_chain(S.FRONT_FENDER_CREST_PTS, 48),
+        "belt_door": S.catmull_rom_chain(S.BELTLINE_DOOR_PTS, 48),
+        "haunch_r": S.catmull_rom_chain(S.REAR_HAUNCH_CREST_PTS, 64),
+        "door_crease": S.catmull_rom_chain(S.DOOR_DIAGONAL_CREASE_PTS, 32),
+        "skirt_red": S.catmull_rom_chain(S.SIDE_SKIRT_REDLINE_PTS, 48),
+    }
+
+
+def _eval_center_spine(y, crv):
+    if y >= 1.340:
+        z = float(S.eval_curve_by_y(crv["c_bonnet"], y)[2])
+        # Afilar la punta extrema shark-nose (-24 mm en +2.532 m para clavar overlay_side_profile!)
+        nose_drop = 0.024 * S.smoothstep(2.15, 2.532, y)
+        return z - nose_drop
+    elif y >= 0.260:
+        return float(S.eval_curve_by_y(crv["c_ws"], y)[2])
+    elif y >= -0.740:
+        return float(S.eval_curve_by_y(crv["c_roof"], y)[2])
+    else:
+        t = S.smoothstep(-0.740, -2.230, y)
+        return S.lerp(1.095, 0.812, t)
+
+
+def _eval_upper_rail(y, crv):
+    if y >= 1.300:
+        if y > 2.415:
+            t = (y - 2.415) / max(2.532 - 2.415, 1e-5)
+            return np.array([S.lerp(0.365, 0.240, t), S.lerp(2.415, 2.475, t), S.lerp(0.422, 0.396, t)], dtype=float)
+        p = S.eval_curve_by_y(crv["bonnet_edge"], y)
+        drop = 0.012 * S.smoothstep(2.15, 2.415, y)
+        return np.array([p[0], y, p[2] - drop], dtype=float)
+    elif y >= -0.700:
+        p = S.eval_curve_by_y(crv["roof_rail"], y)
+        return np.array([p[0], y, p[2]], dtype=float)
+    else:
+        p = S.eval_curve_by_y(crv["buttress"], max(y, -2.185))
+        if y < -2.185:
+            dt = (-2.185 - y) / 0.045
+            return np.array([p[0] + 0.008 * dt, y, p[2] - 0.012 * dt], dtype=float)
+        return np.array([p[0], y, p[2]], dtype=float)
+
+
+def _eval_outer_crest(y, crv):
+    if y >= 0.955:
+        if y > 2.190:
+            t = (y - 2.190) / max(2.532 - 2.190, 1e-5)
+            return np.array([
+                S.lerp(0.875, 0.415, t ** 1.15),
+                S.lerp(2.190, 2.435, t),
+                S.lerp(0.508, 0.398, t ** 0.95),
+            ], dtype=float)
+        p = S.eval_curve_by_y(crv["fender_f"], y)
+        return np.array([p[0], y, p[2]], dtype=float)
+    elif y >= -0.380:
+        p = S.eval_curve_by_y(crv["belt_door"], y)
+        return np.array([p[0], y, p[2]], dtype=float)
+    else:
+        p = S.eval_curve_by_y(crv["haunch_r"], max(y, -2.175))
+        if y < -2.175:
+            dt = (-2.175 - y) / 0.055
+            return np.array([p[0] - 0.025 * dt, -2.175 - 0.020 * dt, p[2] - 0.022 * dt], dtype=float)
+        return np.array([p[0], y, p[2]], dtype=float)
+
+
+def _eval_skirt_line(y, crv):
+    if y >= 0.860:
+        if y >= 1.760:
+            t = S.smoothstep(1.760, 2.532, y)
+            return np.array([
+                S.lerp(0.952, 0.540, t ** 1.35),
+                S.lerp(1.760, 2.385, t),
+                S.lerp(0.168, 0.156, t),
+            ], dtype=float)
+        return np.array([0.955, y, 0.190], dtype=float)
+    elif y >= -0.960:
+        p = S.eval_curve_by_y(crv["skirt_red"], y)
+        return np.array([p[0], y, p[2]], dtype=float)
+    else:
+        t = S.smoothstep(-1.786, -2.230, y)
+        return np.array([
+            S.lerp(0.992, 0.855, t ** 1.15),
+            max(y, -2.185),
+            S.lerp(0.320, 0.445, t),
+        ], dtype=float)
+
+
+def compute_master_body_grid():
+    """
+    Calcula la matriz 3D continua P[i][j] (36 x 17) y la tabla de etiquetas TAG[i][j] (35 x 16)
+    para la mitad derecha (+X) del Lamborghini Revuelto SV.
+    """
+    crv = _sample_master_curves()
+    P = [[None] * N_J for _ in range(N_I)]
+
+    # Perfiles de barrido longitudinal Y en la toma lateral inclinada a 45 deg (ae_studio_09.jpg!):
+    #   j =  8 (cintura),  9 (techo toma), 10,     11,     12,     13,     14 (faldon), 15,     16
+    y_door_rear_prof = {
+        8: -0.360,
+        9: -0.430,   # Pico superior de la puerta entrando en la toma
+        10: -0.355,
+        11: -0.275,  # Pliegue diagonal inclinado hacia adelante!
+        12: -0.215,
+        13: -0.255,
+        14: -0.295,
+        15: -0.305,
+        16: -0.315,
+    }
+    y_haunch_prow_prof = {
+        8: -0.660,
+        9: -0.505,   # Proa afilada de la aleta trasera proyectada hacia adelante!
+        10: -0.595,
+        11: -0.685,
+        12: -0.775,
+        13: -0.845,
+        14: -0.885,
+        15: -0.895,
+        16: -0.905,
+    }
+
+    for i, y_nom in enumerate(Y_STATIONS):
+        z_cen = _eval_center_spine(y_nom, crv)
+        p_rail = _eval_upper_rail(y_nom, crv)
+        p_crest = _eval_outer_crest(y_nom, crv)
+        p_skirt = _eval_skirt_line(y_nom, crv)
+
+        y_cen = y_nom
+        if i == N_I - 1:
+            y_cen = -2.268
+        elif i == N_I - 2:
+            y_cen = -2.170
+        elif i == 10:
+            y_cen = +1.340
+
+        p_cen = np.array([0.0, y_cen, z_cen], dtype=float)
+
+        # ---------------------------------------------------------------------
+        # BAND 0 (j = 0..4): Espina central -> Borde capo / Pilar A / Techo / Contrafuerte
+        # ---------------------------------------------------------------------
+        u_deck = [0.0, 0.30, 0.62, 0.90, 1.00]
+        if 10 <= i <= 16:
+            a_w = 0.044 / max(p_rail[0], 0.1)
+            u_deck[3] = max(0.84, 1.0 - a_w)
+        elif 23 <= i <= 34:
+            u_deck[2] = 0.64
+            u_deck[3] = 0.78
+
+        for j in range(5):
+            u = u_deck[j]
+            pt = p_cen * (1.0 - u) + p_rail * u
+            if i <= 9:
+                # Capo central tenso y facetado estilo Lamborghini (dos crestas power-dome nitidas en j=2!)
+                dome = 0.005 * math.sin(u * math.pi)
+                if j == 2:
+                    dome += 0.011 * S.smoothstep(2.46, 1.48, y_nom)
+                elif j == 1:
+                    dome -= 0.004 * S.smoothstep(2.40, 1.50, y_nom)
+                pt[2] += dome
+                pt[1] = S.lerp(p_cen[1], p_rail[1], u ** 1.15)
+            elif 10 <= i <= 16:
+                bow_y = 0.014 * math.sin(u * math.pi) * S.smoothstep(1.34, 0.75, y_nom)
+                bow_z = 0.014 * math.sin(u * math.pi)
+                pt[1] = S.lerp(p_cen[1], p_rail[1], u ** 1.35) + bow_y
+                pt[2] += bow_z
+            elif 17 <= i <= 22:
+                # Techo doble-burbuja real (valle central 1.148 m, coronas X=+-0.32 -> 1.162 m exactos!)
+                roof_env = math.sin(S.smoothstep(0.28, -0.76, y_nom) * math.pi)
+                bubble = 0.014 * (math.sin(u * math.pi) ** 1.3) * (0.45 + 0.55 * roof_env)
+                if j == 2:
+                    bubble += 0.004 * roof_env
+                pt[2] += bubble
             else:
-                f = (ux - 0.56) / 0.44
-                top_p = c_edge[0] * (1.0 - f) + c_edge[2] * f
+                if j <= 2:
+                    pt[2] -= 0.010 * (1.0 - u)
+                elif j == 3:
+                    pt[2] += 0.009
+            if j == 0:
+                pt[0] = 0.0
+            P[i][j] = pt
 
-            offsets = [
-                (0.0, +0.002, -0.001),
-                (0.0, -0.024, -0.030),
-                (0.0, -0.092, -0.068),
-                (0.0, -0.155, -0.092),
-            ]
-            p = top_p + np.array(offsets[row_idx])
-            if ix == 0:
-                p[0] = 0.0
-            row.append(p)
-        nose_grid.append(row)
-
-    create_patch_from_grid(
-        "Body_Front_SharkNose_Lip",
-        nose_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={0: 0.92, 1: 0.65},
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=2,
-        solidify=0.006,
-    )
-
-    # Torpedo / Cowl en fibra de carbono satinada en la base adelantada del parabrisas (Y=+1.28 m)
-    cowl_grid = []
-    for k in range(3):
-        row = []
-        for ix in range(12):
-            u = ix / 11.0
-            x = u * 0.765
-            y = 1.295 - 0.045 * (u ** 1.4) - k * 0.042
-            z = 0.758 + 0.018 * (u ** 1.2) + (0.010 if k == 2 else -0.008 * k)
-            row.append(np.array([x, y, z]))
-        cowl_grid.append(row)
-    create_patch_from_grid(
-        "Body_Windshield_Cowl_Carbon",
-        cowl_grid,
-        col,
-        mat=mats["carbon_satin"],
-        crease_u={0: 0.8, 2: 0.8},
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=1,
-        solidify=0.005,
-    )
-    return bonnet
-
-
-# =============================================================================
-# 2. ALETAS DELANTERAS BAJAS Y AFILADAS (PASO DE RUEDA 20" CEÑIDO!)
-# =============================================================================
-def build_front_fenders(col, mats):
-    yc = S.Y_FRONT_AXLE
-    zc = S.Z_AXLE_F
-    r_arch = S.ARCH_RAD_F  # 0.3678 m -> arco ceñido Z_top = 0.710 m!
-
-    n_ang = 30
-    angles = np.linspace(math.radians(-18.0), math.radians(198.0), n_ang)
-    c_bonnet = S.catmull_rom_chain(S.BONNET_EDGE_PTS, 52)
-    c_crest = S.catmull_rom_chain(S.FRONT_FENDER_CREST_PTS, 52)
-
-    grid = [[] for _ in range(6)]
-    for ang in angles:
-        ya = yc + r_arch * math.cos(ang)
-        za = zc + r_arch * math.sin(ang)
-        ang_deg = math.degrees(ang)
-        # Ancho frontal elegante (~1.99 m, ligeramente más estrecho que las caderas traseras 2.038 m!)
-        flare_x = 0.986 + 0.010 * math.sin(max(0.0, min(math.pi, ang)))
-
-        p0 = np.array([flare_x - 0.036, ya, za - 0.004])
-        p1 = np.array([flare_x, ya, za])
-
-        if ang_deg < 44.0:
-            t = (ang_deg - (-18.0)) / (44.0 - (-18.0))
-            if t < 0.60:
-                tf = t / 0.60
-                # Flanco delantero barriendo suavemente hacia la esquina del faro y el splitter
-                p4 = np.array([
-                    S.lerp(0.962, 0.918, tf),
-                    S.lerp(2.260, 2.100, tf),
-                    S.lerp(0.205, 0.530, tf),
-                ])
-                p5 = np.array([
-                    S.lerp(0.935, 0.858, tf),
-                    S.lerp(2.305, 2.165, tf),
-                    S.lerp(0.200, 0.538, tf),
-                ])
+        # ---------------------------------------------------------------------
+        # BAND 1 (j = 4..8): Riel superior -> Cresta lateral (aleta F / cristal / hombro trasero)
+        # ---------------------------------------------------------------------
+        u_shld = [0.0, 0.12, 0.46, 0.84, 1.00]
+        for k in range(1, 5):
+            j = 4 + k
+            u = u_shld[k]
+            pt = p_rail * (1.0 - u) + p_crest * u
+            if i <= 9:
+                # Aleta delantera facetada Lamborghini: ligera depresion limpia entre capo (j=4) y cresta elevada (j=8)!
+                t_f = S.smoothstep(2.35, 1.05, y_nom)
+                sculpt = (-0.008 * math.sin(u * math.pi) + 0.012 * (u ** 2.2) * (1.0 - u)) * (0.3 + 0.7 * t_f)
+                pt[2] += sculpt
+                pt[1] = S.lerp(p_rail[1], p_crest[1], u ** 0.92)
+            elif 10 <= i <= 12:
+                pt[2] += 0.008 * math.sin(u * math.pi)
+            elif 13 <= i <= 20:
+                # Ventanilla lateral con gran tumblehome y afilamiento trasero hacia vela del pilar B
+                pt[0] += 0.018 * math.sin(u * math.pi)
+                pt[2] += 0.008 * math.sin(u * math.pi)
+                if i == 20 and j in (5, 6, 7):
+                    # Punta trasera en cuna de la ventanilla lateral (ae_studio_09.jpg!)
+                    pt[1] = S.lerp(-0.565, -0.370, (j - 4) / 4.0)
+            elif 21 <= i <= 23:
+                # Vela triangular del pilar B + canal de toma superior de hombro (ae_studio_09.jpg)
+                if j == 7:
+                    pt[2] -= 0.028 * S.smoothstep(-0.46, -0.74, y_nom)
+                else:
+                    pt[0] += 0.010 * math.sin(u * math.pi)
+                if i == 21 and j in (5, 6, 7):
+                    pt[1] = S.lerp(-0.625, -0.520, (j - 4) / 4.0)
             else:
-                tf = (t - 0.60) / 0.40
-                p4 = np.array([
-                    S.lerp(0.918, 0.908, tf),
-                    S.lerp(2.100, 1.950, tf),
-                    S.lerp(0.530, 0.652, tf),
-                ])
-                p5 = np.array([
-                    S.lerp(0.858, 0.585, tf),
-                    S.lerp(2.165, 1.970, tf),
-                    S.lerp(0.538, 0.610, tf),
-                ])
-        elif ang_deg <= 138.0:
-            t = (ang_deg - 44.0) / (138.0 - 44.0)
-            y_target = S.lerp(1.950, 1.150, t)
-            pc_cr = S.eval_curve_by_y(c_crest, y_target)
-            pc_bn = S.eval_curve_by_y(c_bonnet, max(1.26, y_target))
-            p4 = pc_cr
-            p5 = np.array([pc_bn[0] + 0.004, pc_bn[1], pc_bn[2] + 0.002])
+                # Cadera trasera musculosa 2.038 m con valle tenso junto al contrafuerte
+                haunch_env = math.sin(S.smoothstep(-0.74, -2.23, y_nom) * math.pi)
+                pt[2] += 0.016 * math.sin(u * math.pi) * (0.5 + 0.5 * haunch_env)
+                if j == 5:
+                    pt[2] -= 0.022 * haunch_env
+                pt[1] = S.lerp(p_rail[1], p_crest[1], u)
+            P[i][j] = pt
+
+        # ---------------------------------------------------------------------
+        # BAND 2 (j = 8..16): Flanco completo, pasos de rueda 20"/21", puerta, toma 45 deg y talonera
+        # ---------------------------------------------------------------------
+        in_front_arch = (6 <= i <= 12)
+        in_rear_arch = (25 <= i <= 31)
+
+        if in_front_arch or in_rear_arch:
+            y_ax = S.Y_FRONT_AXLE if in_front_arch else S.Y_REAR_AXLE
+            z_ax = S.Z_AXLE_F if in_front_arch else S.Z_AXLE_R
+            # +7 mm extra en radio de labio de paso delantero para holgura impecable sobre neumatico 20"
+            r_arch = (S.ARCH_RAD_F + 0.007) if in_front_arch else (S.ARCH_RAD_R + 0.006)
+            flare_x = 0.018 if in_front_arch else 0.024
+            dy = max(-r_arch * 0.999, min(r_arch * 0.999, y_nom - y_ax))
+            ang = math.acos(dy / r_arch)
+            if i in (6, 12, 25, 31):
+                z_lip = 0.205 if in_front_arch else (0.378 if i == 25 else 0.320)
+                y_lip = y_nom
+            else:
+                y_lip = y_ax + r_arch * math.cos(ang)
+                z_lip = z_ax + r_arch * math.sin(ang)
+
+            z_top = max(p_crest[2], z_lip + 0.038)
+            P[i][8][2] = z_top
+            x_crest = p_crest[0]
+            x_lip = min(S.WIDTH_BODY * 0.5, x_crest + flare_x * math.sin(ang)) if in_rear_arch else min(0.985, x_crest + flare_x * math.sin(ang))
+
+            P[i][9] = np.array([S.lerp(x_crest, x_lip, 0.45), S.lerp(p_crest[1], y_lip, 0.35), S.lerp(z_top, z_lip, 0.34)])
+            P[i][10] = np.array([x_lip + 0.005 * math.sin(ang), S.lerp(p_crest[1], y_lip, 0.72), S.lerp(z_top, z_lip, 0.72)])
+            P[i][11] = np.array([x_lip, y_lip, z_lip])
+            z_bot_floor = S.Z_FLOOR_FRONT if in_front_arch else 0.135
+            for k_idx, j in enumerate(range(12, 17)):
+                fr = (k_idx + 1) / 5.0
+                if j == 16:
+                    P[i][j] = np.array([x_lip - 0.11, y_lip, z_bot_floor])
+                elif j == 15:
+                    P[i][j] = np.array([x_lip - 0.025, y_lip, z_bot_floor + 0.008])
+                else:
+                    P[i][j] = np.array([x_lip - 0.006 * fr, y_lip, S.lerp(z_lip, z_bot_floor + 0.020, fr)])
+
+        elif 13 <= i <= 20:
+            # PUERTA DE TIJERA con pliegue diagonal afilado y corte trasero en flecha a 45 deg!
+            x_top, y_top, z_top = p_crest
+            x_sk, y_sk, z_sk = p_skirt
+            # Blend gradual hacia el perfil inclinado del borde trasero de la puerta (i=18..20)
+            w_rear = S.smoothstep(16.0, 20.0, float(i))
+
+            def _y_at_j(jj):
+                return S.lerp(y_nom, y_door_rear_prof[jj], w_rear)
+
+            y_11 = _y_at_j(11)
+            if y_11 >= 0.760:
+                z_mid = 0.295
+                x_mid = 0.948
+            elif y_11 <= -0.320:
+                z_mid = 0.655
+                x_mid = 0.922
+            else:
+                dc = S.eval_curve_by_y(crv["door_crease"], y_11)
+                x_mid = float(dc[0])
+                z_mid = float(dc[2])
+
+            t_door = S.smoothstep(+0.85, -0.34, y_nom)
+            # Esculpido concavo/facetado de la puerta Lamborghini: arista j=11 saliente + canal inferior hundido
+            x_9 = x_top + 0.015
+            x_10 = S.lerp(x_top + 0.020, x_top - 0.004, t_door)
+            x_11 = x_mid + 0.012 - 0.028 * (t_door ** 1.35)
+            x_12 = S.lerp(0.946, 0.858, t_door ** 1.25)   # Canal profundo hacia la toma lateral!
+            x_13 = S.lerp(0.950, 0.935, t_door)
+
+            P[i][9] = np.array([x_9, _y_at_j(9), S.lerp(z_top, z_mid, 0.24)])
+            P[i][10] = np.array([x_10, _y_at_j(10), S.lerp(z_top, z_mid, 0.62)])
+            P[i][11] = np.array([x_11, y_11, z_mid])
+            P[i][12] = np.array([x_12, _y_at_j(12), S.lerp(z_mid, z_sk, 0.52)])
+            P[i][13] = np.array([x_13, _y_at_j(13), z_sk + 0.022])
+            P[i][14] = np.array([x_sk, _y_at_j(14), z_sk])
+            P[i][15] = np.array([x_sk - 0.022, _y_at_j(15), S.Z_FLOOR_MID])
+            P[i][16] = np.array([x_sk - 0.125, _y_at_j(16), S.Z_FLOOR_MID - 0.004])
+
+        elif 21 <= i <= 24:
+            # TOMA LATERAL EN PARALELOGRAMO INCLINADO A 45 DEG + PROA DE ALETA TRASERA (ae_studio_09.jpg!)
+            x_top, y_top, z_top = p_crest
+            frac_i = (i - 20) / 4.0  # 0.25, 0.50, 0.75, 1.00
+
+            for j in range(9, 17):
+                yj = S.lerp(y_door_rear_prof[j], y_haunch_prow_prof[j], frac_i)
+                # Evaluar faldon en la coordenada real yj
+                sk_j = _eval_skirt_line(yj, crv)
+                z_sk_j = float(sk_j[2])
+                x_sk_j = float(sk_j[0])
+                cr_j = _eval_outer_crest(yj, crv)
+                z_top_j = float(cr_j[2])
+                x_top_j = float(cr_j[0])
+
+                if i == 24:
+                    # PROA DIAGONAL SALIENTE DE LA ALETA TRASERA (X salta a 0.992..1.008 m!)
+                    x_prow = S.lerp(0.955, 1.008, S.smoothstep(9.0, 13.0, float(j)))
+                    if j == 9:
+                        P[i][j] = np.array([x_top_j + 0.008, yj, z_top_j - 0.145])
+                    elif j in (10, 11, 12):
+                        fr = (j - 9) / 4.0
+                        P[i][j] = np.array([x_prow + 0.006 * math.sin(fr * math.pi), yj, S.lerp(z_top_j - 0.145, z_sk_j + 0.025, fr)])
+                    elif j == 13:
+                        P[i][j] = np.array([x_sk_j + 0.004, yj, z_sk_j + 0.025])
+                    elif j == 14:
+                        P[i][j] = np.array([x_sk_j, yj, z_sk_j])
+                    elif j == 15:
+                        P[i][j] = np.array([x_sk_j - 0.024, yj, S.Z_FLOOR_MID + 0.006])
+                    else:
+                        P[i][j] = np.array([x_sk_j - 0.130, yj, S.Z_FLOOR_MID])
+                else:
+                    # Estaciones sobre la boca inclinada de la toma lateral (j=9 puente superior continuo, j=14..16 faldon)
+                    if j == 9:
+                        P[i][j] = np.array([x_top_j + 0.005, yj, z_top_j - 0.125])
+                    elif j in (10, 11, 12):
+                        fr = (j - 9) / 4.0
+                        P[i][j] = np.array([0.815, yj, S.lerp(z_top_j - 0.125, z_sk_j + 0.025, fr)])
+                    elif j == 13:
+                        P[i][j] = np.array([x_sk_j - 0.006, yj, z_sk_j + 0.024])
+                    elif j == 14:
+                        P[i][j] = np.array([x_sk_j, yj, z_sk_j])
+                    elif j == 15:
+                        P[i][j] = np.array([x_sk_j - 0.022, yj, S.Z_FLOOR_MID + 0.004])
+                    else:
+                        P[i][j] = np.array([x_sk_j - 0.125, yj, S.Z_FLOOR_MID])
+
+        elif i <= 5:
+            # Zona morro y aleta delantera delante del paso 20"
+            x_top, y_top, z_top = p_crest
+            x_sk, y_sk, z_sk = p_skirt
+            t_nose = S.smoothstep(1.880, 2.532, y_nom)
+            z_lo_cheek = S.lerp(0.168, 0.152, t_nose)
+            x_cheek = S.lerp(0.955, 0.365, t_nose ** 1.35)
+            y_cheek = S.lerp(1.880, 2.415, t_nose)
+            if i <= 2:
+                for k_idx, j in enumerate(range(9, 14)):
+                    fr = (k_idx + 1) / 5.0
+                    P[i][j] = np.array([
+                        S.lerp(x_top, x_cheek, fr),
+                        S.lerp(y_top, y_cheek, fr),
+                        S.lerp(z_top, z_lo_cheek + 0.038, fr),
+                    ])
+            else:
+                for k_idx, j in enumerate(range(9, 14)):
+                    fr = (k_idx + 1) / 5.0
+                    bulge = 0.015 * math.sin(fr * math.pi)
+                    P[i][j] = np.array([
+                        S.lerp(x_top, x_sk, fr) + bulge,
+                        S.lerp(y_top, y_sk, fr),
+                        S.lerp(z_top, z_sk + 0.025, fr),
+                    ])
+            P[i][14] = np.array([x_cheek if i <= 2 else x_sk, y_cheek if i <= 2 else y_sk, z_lo_cheek if i <= 2 else z_sk])
+            P[i][15] = np.array([P[i][14][0] - 0.028, P[i][14][1] - 0.015, S.Z_SPLITTER_FLOOR + 0.008])
+            P[i][16] = np.array([max(0.0, P[i][14][0] - 0.14), P[i][14][1] - 0.035, S.Z_SPLITTER_FLOOR + 0.004])
+
         else:
-            # Transición tangente y continua al corte de puerta (Y=+0.978, al ras exacto con Door_OuterSkin!)
-            t = (ang_deg - 138.0) / (198.0 - 138.0)
-            # Curva X coincidente con el perfil delantero de la puerta (0.928 arriba -> 0.954 hombro -> 0.924 abajo)
-            x_door_edge = 0.928 + 0.026 * math.sin(t * math.pi)
-            p4 = np.array([
-                x_door_edge,
-                S.lerp(0.992, 0.968, t),
-                S.lerp(0.742, 0.214, t),
-            ])
-            p5 = np.array([
-                x_door_edge - 0.018,
-                S.lerp(0.985, 0.962, t),
-                S.lerp(0.740, 0.212, t),
-            ])
+            # Zona trasera detras del paso de rueda 21" (i = 32..35)
+            x_top, y_top, z_top = p_crest
+            x_sk, y_sk, z_sk = p_skirt
+            for k_idx, j in enumerate(range(9, 14)):
+                fr = (k_idx + 1) / 5.0
+                bulge = 0.014 * math.sin(fr * math.pi)
+                P[i][j] = np.array([
+                    S.lerp(x_top, x_sk, fr) + bulge,
+                    S.lerp(y_top, y_sk, fr),
+                    S.lerp(z_top, z_sk + 0.025, fr),
+                ])
+            P[i][14] = np.array([x_sk, y_sk, z_sk])
+            P[i][15] = np.array([x_sk - 0.035, y_sk + 0.02, z_sk - 0.045])
+            P[i][16] = np.array([x_sk - 0.125, y_sk + 0.04, z_sk - 0.070])
 
-        p2 = p1 * 0.72 + p4 * 0.28 + np.array([0.012, 0.0, 0.005])
-        p3 = p1 * 0.36 + p4 * 0.64 + np.array([0.013, 0.0, 0.007])
-        for ri, pt in enumerate((p0, p1, p2, p3, p4, p5)):
-            grid[ri].append(pt)
+    # -------------------------------------------------------------------------
+    # TABLA DE ETIQUETAS DE PANEL (35 x 16) — CERO VERTICES BOW-TIE!
+    # -------------------------------------------------------------------------
+    TAG = [["BODY_MAIN"] * (N_J - 1) for _ in range(N_I - 1)]
+    for i in range(N_I - 1):
+        for j in range(N_J - 1):
+            if 0 <= i <= 9 and 0 <= j <= 3:
+                TAG[i][j] = "BONNET"
+            elif 10 <= i <= 16 and 0 <= j <= 2:
+                TAG[i][j] = "WINDSHIELD"
+            elif 13 <= i <= 20 and 5 <= j <= 7:
+                TAG[i][j] = "SIDE_WINDOW"
+            elif 13 <= i <= 19 and 8 <= j <= 13:
+                TAG[i][j] = "DOOR"
+            elif 20 <= i <= 23 and 9 <= j <= 13:
+                TAG[i][j] = "SIDE_INTAKE"
+            elif ((6 <= i <= 11) or (25 <= i <= 30)) and 11 <= j <= 15:
+                TAG[i][j] = "WHEEL_ARCH"
+            elif 23 <= i <= 33 and 0 <= j <= 2:
+                TAG[i][j] = "ENGINE_OPENING"
+            elif 0 <= i <= 2 and 9 <= j <= 13:
+                TAG[i][j] = "HEADLIGHT_RECESS"
 
-    create_patch_from_grid(
-        "Body_Front_Fender",
-        grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={1: 0.90, 4: 0.56, 5: 0.85},
-        crease_v={0: 0.85, -1: 0.85},
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=2,
-        solidify=0.004,
-    )
-
-    # Ceja superior del faro fundida con continuidad tangente a la aleta y al capó (cero escalón!)
-    brow_grid = []
-    n_b = 12
-    for row_i in range(5):
-        u = row_i / 4.0
-        row = []
-        for j in range(n_b):
-            t = j / (n_b - 1)
-            y_in = S.lerp(2.320, 1.965, t)
-            p_in = S.eval_curve_by_y(c_bonnet, y_in)
-            p_inner = np.array([p_in[0] + 0.004, p_in[1], p_in[2] + 0.001])
-            p_outer = np.array([
-                S.lerp(0.858, 0.908, t),
-                S.lerp(2.165, 1.950, t),
-                S.lerp(0.538, 0.652, t),
-            ])
-            pt = p_inner * (1.0 - u) + p_outer * u
-            # Abombamiento centrado que vuelve a 0 en u=0 y u=1 para continuidad C1 exacta en la aleta!
-            pt[2] += 0.008 * math.sin(u * math.pi) * (0.30 + 0.70 * t)
-            row.append(pt)
-        brow_grid.append(row)
-
-    create_patch_from_grid(
-        "Body_Front_Headlight_Brow",
-        brow_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={0: 0.72, 4: 0.12},
-        crease_v={0: 0.85},
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=2,
-        solidify=0.004,
-    )
-
-    # Carena trapezoidal inferior de carbono brillante oscuro detrás de la rueda delantera (integrada sin reflejo gris!)
-    create_extruded_profile(
-        "Aero_FrontWheel_TrailingFairing_Carbon",
-        [
-            (0.952, 1.028, 0.205),
-            (0.938, 1.000, 0.485),
-            (0.922, 0.945, 0.460),
-            (0.928, 0.725, 0.136),
-            (0.956, 1.005, 0.136),
-        ],
-        (-0.024, 0.0, 0.0),
-        col,
-        mat=mats["carbon_gloss"],
-        bevel_width=0.003,
-        subsurf=1,
-        mirror_x=True,
-    )
-
-    # Paso de rueda delantero interior
-    liner_grid = []
-    liner_angs = np.linspace(math.radians(-20.0), math.radians(200.0), 24)
-    for x_in in (0.56, 0.78, 0.952):
-        row = [np.array([x_in, yc + (r_arch - 0.004) * math.cos(a), zc + (r_arch - 0.004) * math.sin(a)]) for a in liner_angs]
-        liner_grid.append(row)
-    create_patch_from_grid(
-        "Chassis_WheelWell_Front",
-        liner_grid,
-        col,
-        mat=mats["dark_cavity"],
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=1,
-        solidify=0.004,
-    )
+    return P, TAG
 
 
 # =============================================================================
-# 3. TECHO BAJO EN NEGRO OBSIDIANA METÁLICO, PILARES A Y CONTRAFUERTES
+# 2. EXTRACTOR DE PANELES CON HOLGURA FISICA (4 mm) Y HEM FLANGES LIMPIOS
 # =============================================================================
-def build_roof_and_buttresses(col, mats):
-    n_v = 16
-    c_mid = S.catmull_rom_chain(S.CENTER_ROOF_PTS, n_v)
-    c_rail = S.catmull_rom_chain(S.ROOF_RAIL_PTS[3:], n_v)
+def extract_panel_bmesh(P, TAG, target_tag, side=+1, gap_inset=0.0020,
+                        flange_depth=0.018, skip_x0=True, extra_creases=None):
+    bm = bmesh.new()
+    cl = bm.edges.layers.float.new("crease_edge")
+    uv_layer = bm.loops.layers.uv.new("UVMap")
 
-    roof_grid = []
-    for uf in (0.0, 0.25, 0.52, 0.78, 0.92, 1.0):
-        row = []
-        for j in range(n_v):
-            pm = c_mid[j]
-            pr = c_rail[j]
-            x = pr[0] * uf
-            y = pm[1] * (1.0 - uf) + pr[1] * uf
-            z = pm[2] * (1.0 - uf * uf) + pr[2] * (uf * uf)
-            # Sutil doble canal longitudinal en el techo (carácter Lamborghini!)
-            channel = -0.006 * math.exp(-((uf - 0.62) / 0.16) ** 2)
-            row.append(np.array([x, y, z + channel]))
-        roof_grid.append(row)
+    vmap = {}
+    used_quads = []
+    for i in range(N_I - 1):
+        for j in range(N_J - 1):
+            if TAG[i][j] == target_tag:
+                used_quads.append((i, j))
+                for di in (0, 1):
+                    for dj in (0, 1):
+                        key = (i + di, j + dj)
+                        if key not in vmap:
+                            pt = P[key[0]][key[1]]
+                            x = side * float(pt[0])
+                            if skip_x0 and abs(x) < 1e-4:
+                                x = 0.0
+                            vmap[key] = bm.verts.new((x, float(pt[1]), float(pt[2])))
 
-    # Techo completo en NEGRO OBSIDIANA METÁLICO con clearcoat (coherente con capó y carrocería!)
-    create_patch_from_grid(
-        "Body_Roof_Panel_ObsidianBlack",
-        roof_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={4: 0.72, 5: 0.90},
-        crease_v={0: 0.85, -1: 0.85},
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=2,
-        solidify=0.006,
-    )
+    bm.verts.ensure_lookup_table()
+    for (i, j) in used_quads:
+        quad_keys = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+        if side < 0:
+            quad_keys = list(reversed(quad_keys))
+        verts = [vmap[k] for k in quad_keys]
+        try:
+            f = bm.faces.new(verts)
+            for loop, (ki, kj) in zip(f.loops, quad_keys):
+                p = P[ki][kj]
+                loop[uv_layer].uv = (float(p[1]) * 0.75, float(p[0] + p[2]) * 0.75)
+        except ValueError:
+            pass
 
-    # Pilar A ultra-inclinado + riel lateral del techo
-    ap_pts = S.catmull_rom_chain(S.ROOF_RAIL_PTS, 20)
-    sections = []
-    for i, p in enumerate(ap_pts):
-        t = i / (len(ap_pts) - 1)
-        w_out = 0.020 if t < 0.5 else 0.024
-        h_in = 0.028
-        sections.append([
-            (p[0] + 0.008, p[1], p[2] + 0.003),
-            (p[0] - 0.022, p[1] + 0.008, p[2] + 0.004),
-            (p[0] - 0.032, p[1] - 0.015, p[2] - h_in),
-            (p[0] + w_out * 0.6, p[1] - 0.012, p[2] - h_in * 0.95),
-        ])
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    orient_open_sheet_outward(bm, ref_point=Vector((0.0, 0.0, 0.42)))
+
+    # Retroceso tangencial de 2 mm en bordes de corte (holgura total 4 mm)
+    if gap_inset != 0.0:
+        b_shift = {}
+        for v in bm.verts:
+            if not v.is_boundary:
+                continue
+            if skip_x0 and abs(v.co.x) < 1e-3:
+                continue
+            inward_t = Vector((0.0, 0.0, 0.0))
+            cnt = 0
+            for e in v.link_edges:
+                ov = e.other_vert(v)
+                if not ov.is_boundary:
+                    d = ov.co - v.co
+                    if d.length > 1e-5:
+                        inward_t += d.normalized()
+                        cnt += 1
+            if cnt > 0 and inward_t.length > 1e-5:
+                b_shift[v] = inward_t.normalized() * gap_inset
+        for v, sh in b_shift.items():
+            v.co += sh
+
+    # Creases afilados Lamborghini Centro Stile!
+    style_j_creases = {
+        4: 0.86,   # Borde capo / riel techo / contrafuerte
+        8: 0.88,   # Cresta lateral aleta / puerta / cadera
+        10: 0.62,  # Labio superior paso de rueda
+        11: 0.86,  # Pliegue diagonal puerta / arco de rueda
+        14: 0.86,  # Borde faldon lateral
+    }
+    if extra_creases:
+        style_j_creases.update(extra_creases)
+
+    for j_line, cval in style_j_creases.items():
+        for i in range(N_I - 1):
+            k0, k1 = (i, j_line), (i + 1, j_line)
+            if k0 in vmap and k1 in vmap:
+                e = bm.edges.get((vmap[k0], vmap[k1]))
+                if e is not None:
+                    e[cl] = max(e[cl], float(cval))
+
+    if target_tag == "BONNET":
+        for i in range(9):
+            k0, k1 = (i, 2), (i + 1, 2)
+            if k0 in vmap and k1 in vmap:
+                e = bm.edges.get((vmap[k0], vmap[k1]))
+                if e is not None:
+                    e[cl] = max(e[cl], 0.72)
+
+    if target_tag == "BODY_MAIN":
+        # Proa diagonal afilada de la aleta trasera (i=24) y borde frontal de la aleta sobre faro (i=3)
+        for i_col, j_lo, j_hi, cv in [(24, 8, 15, 0.90), (3, 8, 14, 0.82)]:
+            for j in range(j_lo, j_hi):
+                k0, k1 = (i_col, j), (i_col, j + 1)
+                if k0 in vmap and k1 in vmap:
+                    e = bm.edges.get((vmap[k0], vmap[k1]))
+                    if e is not None:
+                        e[cl] = max(e[cl], cv)
+
+    # Identificar vertices de labio de paso de rueda para que su hem flange entre ESTRICTAMENTE en -X (nunca baje al neumatico!)
+    arch_lip_verts = set()
+    if target_tag == "BODY_MAIN":
+        for i_a in list(range(6, 13)) + list(range(25, 32)):
+            if (i_a, 11) in vmap:
+                arch_lip_verts.add(vmap[(i_a, 11)])
+
+    if flange_depth > 0.0:
+        # Extruir flanges con direccion estrictamente -X en labios de paso de rueda
+        bm.edges.ensure_lookup_table()
+        border_edges = []
+        for e in bm.edges:
+            if not e.is_boundary:
+                continue
+            if skip_x0 and abs(e.verts[0].co.x) < 1e-3 and abs(e.verts[1].co.x) < 1e-3:
+                continue
+            border_edges.append(e)
+
+        if border_edges:
+            v_inward = {}
+            for e in border_edges:
+                e[cl] = max(e[cl], 0.90)
+                for v in e.verts:
+                    if v not in v_inward:
+                        if v in arch_lip_verts:
+                            # Retorno estricto horizontal hacia el chasis (-X) sin invadir el neumatico!
+                            v_inward[v] = Vector((-float(side), 0.0, 0.0))
+                        else:
+                            n_sum = Vector((0.0, 0.0, 0.0))
+                            for f in v.link_faces:
+                                n_sum += f.normal
+                            n_in = -n_sum.normalized() if n_sum.length > 1e-6 else Vector((-float(side), 0.0, 0.0))
+                            pull = Vector((0.0, v.co.y * 0.90, 0.42)) - v.co
+                            if pull.length > 1e-5:
+                                d = (n_in * 0.72 + pull.normalized() * 0.28).normalized()
+                            else:
+                                d = n_in
+                            v_inward[v] = d
+
+            res = bmesh.ops.extrude_edge_only(bm, edges=border_edges)
+            new_verts = [g for g in res["geom"] if isinstance(g, bmesh.types.BMVert)]
+            for nv in new_verts:
+                orig_v = None
+                for e in nv.link_edges:
+                    ov = e.other_vert(nv)
+                    if ov in v_inward:
+                        orig_v = ov
+                        break
+                if orig_v is not None:
+                    d = v_inward[orig_v].copy()
+                    depth = 0.036 if orig_v in arch_lip_verts else flange_depth
+                    if skip_x0 and abs(orig_v.co.x) < 1e-3:
+                        d.x = 0.0
+                        if d.length > 1e-5:
+                            d.normalize()
+                    nv.co += d * depth
+                    if skip_x0 and abs(orig_v.co.x) < 1e-3:
+                        nv.co.x = 0.0
+
+    clean_bmesh(bm, merge_dist=0.0003, min_area=1e-7)
+    orient_open_sheet_outward(bm, ref_point=Vector((0.0, 0.0, 0.42)))
+    return bm
+
+
+# =============================================================================
+# 3. MONOCASCO ESTRUCTURAL ESTANCO + PASOS DE RUEDA HUECOS EN C (0 HUECOS RAYCAST!)
+# =============================================================================
+def _build_watertight_monofuselage_and_ducts(col, mats):
+    # 3.1 Fondo plano aerodinamico completo de fibra de carbono
+    floor_secs = []
+    for y, hx, zb, zt in [
+        (+2.520, 0.48, 0.114, 0.144),
+        (+2.260, 0.86, 0.114, 0.148),
+        (+1.800, 0.88, 0.116, 0.152),
+        (+1.020, 0.86, 0.120, 0.156),
+        (-0.400, 0.88, 0.122, 0.160),
+        (-0.980, 0.90, 0.124, 0.164),
+        (-1.760, 0.86, 0.132, 0.172),
+        (-2.150, 0.80, 0.185, 0.228),
+        (-2.360, 0.72, 0.245, 0.290),
+    ]:
+        floor_secs.append([(-hx, y, zb), (+hx, y, zb), (+hx, y, zt), (-hx, y, zt)])
     create_lofted_solid(
-        "Body_APillar_RoofRail",
-        sections,
-        col,
-        mat=mats["paint_black"],
-        closed_ring=True,
-        cap_ends=True,
-        mirror_x=True,
-        subsurf=1,
+        "Chassis_FlatCarbon_Underbody", floor_secs, col, mat=mats["carbon_satin"],
+        closed_ring=True, cap_ends=True, crease_ends=0.92, subsurf=0,
     )
 
-    # Contrafuertes traseros (Flying Buttresses) en Negro Obsidiana Metálico tendidos hasta la zaga!
-    n_b = 20
-    c_top = S.catmull_rom_chain(S.BUTTRESS_OUTER_RIDGE_PTS, n_b)
-    c_haunch = S.catmull_rom_chain(S.REAR_HAUNCH_CREST_PTS, n_b)
-    butt_grid = []
-    for row_i in range(5):
-        row = []
-        for j in range(n_b):
-            pt = c_top[j]
-            ph = c_haunch[j]
-            if row_i == 0:
-                p = np.array([pt[0] - 0.088, pt[1], pt[2] - 0.016])
-            elif row_i == 1:
-                p = np.array([pt[0], pt[1], pt[2] + 0.003])
-            elif row_i == 2:
-                p = pt * 0.68 + ph * 0.32 + np.array([0.006, 0.0, 0.007])
-            elif row_i == 3:
-                p = pt * 0.32 + ph * 0.68 + np.array([0.008, 0.0, 0.005])
-            else:
-                p = np.array([ph[0] - 0.004, ph[1], ph[2] - 0.002])
-            row.append(p)
-        butt_grid.append(row)
-
-    create_patch_from_grid(
-        "Body_Flying_Buttress",
-        butt_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={0: 0.85, 1: 0.88, 4: 0.55},
-        crease_v={0: 0.85, -1: 0.85},
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=2,
-        solidify=0.005,
-    )
-
-    # Fino hilo rojo sobrio en la arista superior del pilar A y contrafuerte (estilo oficial SV!)
-    stripe_pts = S.catmull_rom_chain(S.ROOF_RAIL_PTS[1:] + S.BUTTRESS_OUTER_RIDGE_PTS[1:], 34)
-    stripe_secs = [
-        [
-            (p[0] + 0.001, p[1], p[2] + 0.005),
-            (p[0] + 0.007, p[1], p[2] + 0.003),
-            (p[0] + 0.006, p[1], p[2] - 0.002),
-            (p[0] - 0.001, p[1], p[2] - 0.001),
-        ]
-        for p in stripe_pts
-    ]
-    create_lofted_solid(
-        "Accent_RoofButtress_RedLine",
-        stripe_secs,
-        col,
-        mat=mats["paint_red"],
-        closed_ring=True,
-        cap_ends=True,
-        mirror_x=True,
-        subsurf=1,
-    )
-
-
-# =============================================================================
-# 4. ALETAS TRASERAS MUSCULOSAS (PASO 21" MAYOR + RAMPA TRASERA VENTURI 20°!)
-# =============================================================================
-def build_rear_quarter_haunches(col, mats):
-    yc = S.Y_REAR_AXLE
-    zc = S.Z_AXLE_R
-    r_arch = S.ARCH_RAD_R  # 0.3952 m -> arco 21" claramente mayor que el delantero 20"!
-
-    n_ang = 30
-    angles = np.linspace(math.radians(-16.0), math.radians(196.0), n_ang)
-    c_haunch = S.catmull_rom_chain(S.REAR_HAUNCH_CREST_PTS, 52)
-    c_butt = S.catmull_rom_chain(S.BUTTRESS_OUTER_RIDGE_PTS, 52)
-
-    grid = [[] for _ in range(6)]
-    for ang in angles:
-        ya = yc + r_arch * math.cos(ang)
-        za = zc + r_arch * math.sin(ang)
-        ang_deg = math.degrees(ang)
-        # Anchura trasera oficial = 2.038 m -> X = 1.019 m!
-        flare_x = 1.012 + 0.011 * math.sin(max(0.0, min(math.pi, ang)))
-
-        p0 = np.array([flare_x - 0.042, ya, za - 0.004])
-        p1 = np.array([flare_x, ya, za])
-
-        if ang_deg < 44.0:
-            t = (ang_deg - (-16.0)) / (44.0 - (-16.0))
-            p4 = np.array([
-                S.lerp(0.985, 0.935, t),
-                S.lerp(-0.900, -0.520, t),
-                S.lerp(0.240, 0.840, t),
-            ])
-            p5 = np.array([
-                S.lerp(0.750, 0.785, t),
-                S.lerp(-0.840, -0.500, t),
-                S.lerp(0.245, 0.832, t),
-            ])
-        elif ang_deg <= 145.0:
-            t = (ang_deg - 44.0) / (145.0 - 44.0)
-            y_t = S.lerp(-0.520, -2.195, t)
-            ph = S.eval_curve_by_y(c_haunch, y_t)
-            pb = S.eval_curve_by_y(c_butt, min(-0.70, y_t))
-            p4 = ph
-            p5 = ph * 0.78 + pb * 0.22
-        else:
-            # Esquina trasera compacta y suave hacia el difusor Venturi (sin arista especular dura en Render C!)
-            t = (ang_deg - 145.0) / (196.0 - 145.0)
-            p4 = np.array([
-                S.lerp(0.910, 0.935, t),
-                S.lerp(-2.205, -2.238, t),
-                S.lerp(0.836, 0.435, t),
-            ])
-            p5 = np.array([
-                S.lerp(0.865, 0.905, t),
-                S.lerp(-2.240, -2.262, t),
-                S.lerp(0.826, 0.430, t),
-            ])
-
-        bulge = 0.020 if 35.0 <= ang_deg <= 155.0 else 0.008
-        p2 = p1 * 0.70 + p4 * 0.30 + np.array([bulge, 0.0, 0.008])
-        p3 = p1 * 0.34 + p4 * 0.66 + np.array([bulge * 1.05, 0.0, 0.013])
-        for ri, pt in enumerate((p0, p1, p2, p3, p4, p5)):
-            grid[ri].append(pt)
-
-    create_patch_from_grid(
-        "Body_Rear_Quarter_Haunch",
-        grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={1: 0.90, 4: 0.50, 5: 0.35},
-        crease_v={0: 0.80, -1: 0.32},
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=2,
-        solidify=0.005,
-    )
-
-    # Vela del pilar B/C fundida tangencialmente entre el contrafuerte y el hombro (reflejo continuo en Render B!)
-    b_sail_grid = []
-    for ui in range(5):
-        u = ui / 4.0
-        row = []
-        for vi in range(6):
-            v = vi / 5.0
-            p_top = np.array([S.lerp(0.576, 0.625, v), S.lerp(-0.62, -0.96, v), S.lerp(1.116, 1.064, v)])
-            p_bot = np.array([S.lerp(0.914, 0.960, v), S.lerp(-0.42, -0.82, v), S.lerp(0.844, 0.888, v)])
-            pt = p_top * (1.0 - u) + p_bot * u
-            pt[0] += 0.009 * math.sin(u * math.pi)
-            pt[2] += 0.005 * math.sin(u * math.pi)
-            row.append(pt)
-        b_sail_grid.append(row)
-    create_patch_from_grid(
-        "Body_Rear_BPillar_Sail",
-        b_sail_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={0: 0.68, 4: 0.32},
-        crease_v={0: 0.78},
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=2,
-        solidify=0.005,
-    )
-
-    # Conducto interior profundo de la toma lateral
-    duct_grid = []
-    for z_val in (0.22, 0.40, 0.60, 0.76):
-        duct_grid.append([
-            np.array([0.74, -0.34, z_val]),
-            np.array([0.60, -0.66, z_val]),
-            np.array([0.64, -0.94, z_val]),
-            np.array([0.92, -0.88, z_val]),
-        ])
-    create_patch_from_grid(
-        "Chassis_SideIntake_DuctWall",
-        duct_grid,
-        col,
-        mat=mats["dark_cavity"],
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=1,
-        solidify=0.008,
-    )
-
-    # Paso de rueda trasero interior
-    liner_grid = []
-    liner_angs = np.linspace(math.radians(-20.0), math.radians(200.0), 24)
-    for x_in in (0.50, 0.76, 0.972):
-        row = [np.array([x_in, yc + (r_arch - 0.004) * math.cos(a), zc + (r_arch - 0.004) * math.sin(a)]) for a in liner_angs]
-        liner_grid.append(row)
-    create_patch_from_grid(
-        "Chassis_WheelWell_Rear",
-        liner_grid,
-        col,
-        mat=mats["dark_cavity"],
-        mirror_x=True,
-        mirror_clip=False,
-        subsurf=1,
-        solidify=0.004,
-    )
-
-
-# =============================================================================
-# 5. ZAGA TRASERA, CUBIERTA DE ANCLAJE DEL ALERÓN, SUELO PLANO Y MONOCASCO
-# =============================================================================
-def build_rear_fascia_and_chassis(col, mats):
-    # A. Puente superior trasero sólido (Y = -1.89..-2.275) — soporta los pilares del alerón DETRÁS del V12 y calca Ortho Side Overlay!
-    deck_grid = []
-    n_x = 16
-    for row_i in range(5):
-        row = []
-        for ix in range(n_x):
-            u = ix / (n_x - 1)
-            x = u * 0.905
-            arch_bump = 0.022 * math.exp(-((x - 0.215) / 0.14) ** 2)
-            if row_i == 0:
-                y = -1.89 - 0.10 * (u ** 1.3)
-                z = 0.858 + 0.020 * (u ** 1.2) + arch_bump * 0.3
-            elif row_i == 1:
-                y = -2.09 - 0.06 * u
-                z = 0.846 + 0.024 * (u ** 1.1) + arch_bump * 0.7
-            elif row_i == 2:
-                y = -2.21 - 0.02 * u
-                z = 0.826 + 0.026 * (u ** 1.1) + arch_bump
-            elif row_i == 3:
-                y = -2.275 + 0.045 * (u ** 1.6)
-                z = 0.800 + 0.024 * u + arch_bump * 0.85
-            else:
-                y = -2.255 + 0.055 * (u ** 1.6)
-                z = 0.748 + 0.022 * u
-            row.append(np.array([x, y, z]))
-        deck_grid.append(row)
-
-    create_patch_from_grid(
-        "Body_Rear_UpperDeck_Bridge",
-        deck_grid,
-        col,
-        mat=mats["paint_black"],
-        crease_u={2: 0.78, 3: 0.88},
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=2,
-        solidify=0.006,
-    )
-
-    # Acento fino rojo sobre el arco de los escapes hexagonales
-    lip_pts = []
-    for ix in range(14):
-        u = ix / 13.0
-        x = u * 0.44
-        arch_bump = 0.020 * math.exp(-((x - 0.215) / 0.13) ** 2)
-        lip_pts.append((x, -2.278 + 0.015 * u, 0.804 + arch_bump))
-    lip_secs = [
-        [
-            (p[0], p[1] - 0.005, p[2] + 0.0035),
-            (p[0], p[1] - 0.005, p[2] - 0.0025),
-            (p[0], p[1] + 0.009, p[2] - 0.002),
-            (p[0], p[1] + 0.009, p[2] + 0.0035),
-        ]
-        for p in lip_pts
-    ]
-    create_lofted_solid(
-        "Accent_RearExhaustArch_RedLine",
-        lip_secs,
-        col,
-        mat=mats["paint_red"],
-        closed_ring=True,
-        cap_ends=True,
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # B. Panel trasero de rejilla hexagonal honeycomb empotrado DETRÁS de los escapes (Y=-2.185, nunca tapona los escapes!)
-    back_grid = []
-    for row_i in range(4):
-        v = row_i / 3.0
-        row = []
-        for ix in range(12):
-            u = ix / 11.0
-            x = u * 0.910
-            y = -2.185 + 0.055 * (u ** 2.0) + 0.025 * v
-            z = S.lerp(0.798, 0.305, v) + 0.022 * (u ** 1.3) * (1.0 - v)
-            row.append(np.array([x, y, z]))
-        back_grid.append(row)
-
-    create_patch_from_grid(
-        "Body_Rear_Fascia_HexGrille",
-        back_grid,
-        col,
-        mat=mats["hex_grille"],
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=1,
-        solidify=0.006,
-        uv_scale=2.2,
-    )
-
-    # C. Carena lateral trasera de carbono barriendo HACIA ARRIBA detrás de la rueda 21" (compacta a Y=-2.275!)
-    side_rear_pts = [
-        (0.968, -1.76, 0.56),
-        (0.946, -2.21, 0.61),
-        (0.916, -2.275, 0.43),
-        (0.945, -1.99, 0.27),
-        (0.978, -1.76, 0.16),
-    ]
-    create_extruded_profile(
-        "Body_Rear_Bumper_SideCarbon",
-        side_rear_pts,
-        (-0.042, 0.0, 0.0),
-        col,
-        mat=mats["carbon_gloss"],
-        bevel_width=0.0045,
-        subsurf=1,
-        mirror_x=True,
-    )
-
-    # D. Suelo plano estructural completo de carbono + rampa Venturi trasera real a 20°!
-    floor_ys = [2.38, 1.98, 1.39, 0.85, 0.0, -0.85, -1.45, -1.72, -2.01, -2.285]
-    floor_grid = []
-    for uf in (0.0, 0.45, 0.82, 1.0):
-        row = []
-        for y in floor_ys:
-            if y > 1.85:
-                w = 0.78
-            elif y > 0.92:
-                w = 0.56
-            elif y > -0.92:
-                w = 0.88
-            elif y > -1.82:
-                w = 0.52
-            else:
-                w = 0.88
-            x = w * uf
-            if y > -1.72:
-                z = S.Z_FLOOR_FRONT + 0.008 * (1.0 - max(0.0, (y - 1.2) / 1.3))
-            else:
-                # Rampa ascendente Venturi de 20° (sube de Z=0.11 a Z=0.355 en la salida!)
-                t_diff = (-1.72 - y) / (2.34 - 1.72)
-                z = S.Z_FLOOR_MID + 0.245 * (t_diff ** 1.25)
-            row.append(np.array([x, y, z]))
-        floor_grid.append(row)
-
-    create_patch_from_grid(
-        "Chassis_Carbon_Underbody",
-        floor_grid,
-        col,
+    # 3.2 Umbrales estructurales Monofuselage y mamparos de pilar A / pilar B (0 huecos en puertas!)
+    create_beveled_box(
+        "Chassis_APillar_HingeBulkhead",
+        center=(0.825, +1.08, 0.465),
+        size=(0.145, 0.44, 0.62),
+        collection=col,
         mat=mats["carbon_satin"],
+        bevel_width=0.008,
         mirror_x=True,
-        mirror_clip=True,
-        subsurf=1,
-        solidify=0.012,
     )
-
-    # E. Monocasco interior de carbono (umbrales de puerta, mamparo delantero, mamparo motor y vano V12)
     create_beveled_box(
-        "Monocoque_DoorSill",
-        center=(0.79, 0.22, 0.215),
-        size=(0.18, 1.50, 0.165),
+        "Chassis_Monofuselage_DoorSill",
+        center=(0.822, +0.28, 0.208),
+        size=(0.155, 1.44, 0.155),
         collection=col,
-        mat=mats["carbon_interior"],
-        bevel_width=0.012,
+        mat=mats["carbon_satin"],
+        bevel_width=0.008,
         mirror_x=True,
     )
+    # Mamparo y caja de conductos profunda detras de la toma lateral inclinada (Y=-0.96..-0.30)
     create_beveled_box(
-        "Monocoque_DoorSill_RedTrim",
-        center=(0.82, 0.22, 0.300),
-        size=(0.018, 0.72, 0.004),
-        collection=col,
-        mat=mats["paint_red"],
-        bevel_width=0.001,
-        mirror_x=True,
-    )
-    create_beveled_box(
-        "Monocoque_Front_Firewall",
-        center=(0.0, 1.12, 0.44),
-        size=(1.44, 0.06, 0.62),
+        "Chassis_BPillar_SideIntakeDuct",
+        center=(0.735, -0.64, 0.505),
+        size=(0.175, 0.68, 0.68),
         collection=col,
         mat=mats["dark_cavity"],
-        bevel_width=0.005,
+        bevel_width=0.010,
+        mirror_x=True,
+    )
+
+    # 3.3 Mamparo delantero + caja de radiadores + bano bajo capo
+    create_beveled_box(
+        "Chassis_FrontFirewall",
+        center=(0.0, +1.28, 0.46),
+        size=(1.68, 0.10, 0.64),
+        collection=col,
+        mat=mats["dark_cavity"],
+        bevel_width=0.008,
+    )
+    rad_secs = [
+        [(-0.78, +1.76, 0.14), (+0.78, +1.76, 0.14), (+0.78, +1.76, 0.54), (-0.78, +1.76, 0.54)],
+        [(-0.74, +2.06, 0.14), (+0.74, +2.06, 0.14), (+0.72, +2.06, 0.46), (-0.72, +2.06, 0.46)],
+        [(-0.60, +2.32, 0.15), (+0.60, +2.32, 0.15), (+0.50, +2.32, 0.38), (-0.50, +2.32, 0.38)],
+    ]
+    create_lofted_solid(
+        "Chassis_FrontRadiator_CoreWall", rad_secs, col, mat=mats["dark_cavity"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, subsurf=0,
     )
     create_beveled_box(
-        "Monocoque_Rear_Firewall",
-        center=(0.0, -0.74, 0.48),
-        size=(1.44, 0.07, 0.66),
+        "Chassis_FrontFrunk_Tub",
+        center=(0.0, +1.64, 0.34),
+        size=(1.12, 0.72, 0.34),
         collection=col,
-        mat=mats["carbon_interior"],
+        mat=mats["dark_cavity"],
+        bevel_width=0.010,
+    )
+
+    # 3.4 Mamparo trasero entre cabina y V12 + pared trasera tras escapes/difusor
+    create_beveled_box(
+        "Chassis_RearCabinFirewall",
+        center=(0.0, -0.72, 0.52),
+        size=(1.42, 0.08, 0.68),
+        collection=col,
+        mat=mats["carbon_satin"],
         bevel_width=0.006,
     )
-    for side in (1, -1):
-        create_beveled_box(
-            f"EngineBay_SideWall_{'R' if side > 0 else 'L'}",
-            center=(side * 0.44, -1.40, 0.62),
-            size=(0.04, 1.24, 0.46),
-            collection=col,
-            mat=mats["carbon_satin"],
-            bevel_width=0.004,
-        )
     create_beveled_box(
-        "EngineBay_FloorPan",
-        center=(0.0, -1.40, 0.34),
-        size=(0.94, 1.32, 0.04),
+        "Chassis_RearFascia_BackingWall",
+        center=(0.0, -2.14, 0.52),
+        size=(1.68, 0.09, 0.54),
         collection=col,
         mat=mats["dark_cavity"],
-        bevel_width=0.004,
+        bevel_width=0.008,
     )
 
-    # Rejilla frontal honeycomb detrás del canal Omega
-    front_grille_grid = []
-    for zi in range(4):
-        z = S.lerp(0.11, 0.40, zi / 3.0)
-        front_grille_grid.append([
-            np.array([0.0, 2.30, z]),
-            np.array([0.45, 2.24, z]),
-            np.array([0.88, 2.15, z]),
-        ])
-    create_patch_from_grid(
-        "Chassis_Front_HoneycombGrille",
-        front_grille_grid,
-        col,
-        mat=mats["hex_grille"],
+    # 3.5 CUATRO PASOS DE RUEDA HUECOS EN C (solido cerrado con secciones a lo largo del angulo theta!)
+    #     IMPORTANTE: el loft avanza a lo largo del arco theta (no en X!), asi las tapas cierran solo
+    #     los extremos inferior delantero y trasero del arco y NUNCA tapan la abertura de la rueda!
+    for tag_w, y_ax, z_ax, r_arch, x_out, x_in in [
+        ("Front", S.Y_FRONT_AXLE, S.Z_AXLE_F, S.ARCH_RAD_F + 0.014, 0.945, 0.565),
+        ("Rear", S.Y_REAR_AXLE, S.Z_AXLE_R, S.ARCH_RAD_R + 0.014, 0.972, 0.515),
+    ]:
+        angles = np.linspace(math.radians(-16.0), math.radians(196.0), 20)
+        arch_secs = []
+        r_out = r_arch + 0.022
+        for a in angles:
+            ca, sa = math.cos(a), math.sin(a)
+            yi, zi = y_ax + r_arch * ca, max(0.13, z_ax + r_arch * sa)
+            yo, zo = y_ax + r_out * ca, max(0.13, z_ax + r_out * sa)
+            # Seccion rectangular transversal (x_in..x_out) barriendo a lo largo del arco theta!
+            ring = [
+                (x_in, yi, zi),
+                (x_out, yi, zi),
+                (x_out, yo, zo),
+                (x_in, yo, zo),
+            ]
+            arch_secs.append(ring)
+        create_lofted_solid(
+            f"Chassis_WheelWell_Arch_{tag_w}",
+            arch_secs,
+            col,
+            mat=mats["dark_cavity"],
+            closed_ring=True,
+            cap_ends=True,
+            crease_ends=0.90,
+            mirror_x=True,
+            subsurf=0,
+        )
+        # Pared vertical interior detras de la suspension/rueda (en X=x_in, nunca interseca el neumatico!)
+        create_beveled_box(
+            f"Chassis_WheelWell_InnerWall_{tag_w}",
+            center=(x_in - 0.015, y_ax, z_ax + 0.05),
+            size=(0.032, r_arch * 2.02, r_arch * 1.45),
+            collection=col,
+            mat=mats["dark_cavity"],
+            bevel_width=0.004,
+            mirror_x=True,
+        )
+
+
+# =============================================================================
+# 4. CARENA RUEDA DELANTERA, TOMA LATERAL 45 DEG EN CARBONO Y FILETES ROSSO SV
+# =============================================================================
+def _build_exterior_sculpted_accents(col, mats, P):
+    # 4.1 Carena triangular negra aerodinamica detras de rueda delantera 20" (ae_studio_07.jpg)
+    wake_secs = [
+        [(0.915, +1.015, 0.145), (0.960, +1.015, 0.145), (0.955, +1.015, 0.420), (0.915, +1.015, 0.420)],
+        [(0.915, +0.895, 0.145), (0.962, +0.895, 0.145), (0.955, +0.895, 0.340), (0.915, +0.895, 0.340)],
+        [(0.915, +0.765, 0.145), (0.960, +0.765, 0.145), (0.952, +0.765, 0.215), (0.915, +0.765, 0.215)],
+    ]
+    create_lofted_solid(
+        "Body_FrontWheelWake_CarbonFairing", wake_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # 4.2 Toma lateral en paralelogramo inclinado 45 deg de carbono (ae_studio_09.jpg!)
+    # Embudo superior + cuchilla delantera inclinada a 45 deg abrazando exactamente el corte de la puerta!
+    intake_top = [
+        [(0.74, -0.38, 0.695), (0.930, -0.43, 0.705), (0.935, -0.43, 0.742), (0.74, -0.38, 0.742)],
+        [(0.74, -0.50, 0.720), (0.955, -0.50, 0.728), (0.958, -0.50, 0.765), (0.74, -0.50, 0.765)],
+        [(0.74, -0.66, 0.750), (0.980, -0.66, 0.758), (0.982, -0.66, 0.790), (0.74, -0.66, 0.790)],
+    ]
+    create_lofted_solid(
+        "Body_SideIntake_UpperLipCarbon", intake_top, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.86, mirror_x=True, subsurf=1,
+    )
+
+    # Cuchilla divisoria negra inclinada a 45 deg en el borde frontal de la boca lateral (ae_studio_09.jpg!)
+    blade_secs = [
+        [(0.76, -0.43, 0.700), (0.920, -0.43, 0.700), (0.920, -0.50, 0.670), (0.76, -0.50, 0.670)],
+        [(0.76, -0.33, 0.490), (0.895, -0.33, 0.490), (0.895, -0.42, 0.460), (0.76, -0.42, 0.460)],
+        [(0.76, -0.26, 0.255), (0.942, -0.26, 0.255), (0.942, -0.36, 0.245), (0.76, -0.36, 0.245)],
+    ]
+    create_lofted_solid(
+        "Body_SideIntake_LeadingVane", blade_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # Aleta horizontal interna divisoria dentro de la toma negra + malla intercooler profunda
+    create_beveled_box(
+        "Body_SideIntake_HorizontalSplitter",
+        center=(0.825, -0.54, 0.455),
+        size=(0.145, 0.36, 0.016),
+        collection=col,
+        mat=mats["carbon_gloss"],
+        rot_euler=(math.radians(8.0), 0.0, math.radians(-18.0)),
+        bevel_width=0.003,
         mirror_x=True,
-        mirror_clip=True,
-        subsurf=0,
-        solidify=0.010,
-        uv_scale=2.5,
+    )
+    create_beveled_box(
+        "Body_SideIntake_IntercoolerCore",
+        center=(0.805, -0.59, 0.49),
+        size=(0.036, 0.48, 0.44),
+        collection=col,
+        mat=mats["hex_grille"],
+        rot_euler=(0.0, 0.0, math.radians(-22.0)),
+        bevel_width=0.004,
+        mirror_x=True,
+    )
+
+    # Toma superior triangular oscura de hombro detras de la ventanilla (ae_studio_09.jpg!)
+    scoop_secs = [
+        [(0.76, -0.52, 0.875), (0.895, -0.52, 0.875), (0.895, -0.52, 0.902), (0.76, -0.52, 0.902)],
+        [(0.75, -0.74, 0.895), (0.910, -0.74, 0.895), (0.910, -0.74, 0.925), (0.75, -0.74, 0.925)],
+        [(0.74, -0.92, 0.920), (0.880, -0.92, 0.920), (0.880, -0.92, 0.935), (0.74, -0.92, 0.935)],
+    ]
+    create_lofted_solid(
+        "Body_UpperShoulder_CarbonScoop", scoop_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.86, mirror_x=True, subsurf=1,
+    )
+
+    # 4.3 Talonera inferior de carbono aerodinamica + aleta delante de rueda 21"
+    skirt_secs = [
+        [(0.84, +0.94, 0.118), (0.964, +0.94, 0.122), (0.960, +0.94, 0.195), (0.84, +0.94, 0.195)],
+        [(0.84, +0.30, 0.120), (0.962, +0.30, 0.124), (0.958, +0.30, 0.198), (0.84, +0.30, 0.198)],
+        [(0.84, -0.22, 0.122), (0.965, -0.22, 0.126), (0.962, -0.22, 0.214), (0.84, -0.22, 0.214)],
+        [(0.84, -0.62, 0.124), (0.985, -0.62, 0.130), (0.980, -0.62, 0.302), (0.84, -0.62, 0.302)],
+        [(0.84, -0.98, 0.128), (1.012, -0.98, 0.145), (1.006, -0.98, 0.388), (0.84, -0.98, 0.388)],
+    ]
+    create_lofted_solid(
+        "Body_SideSkirt_CarbonAero", skirt_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+    winglet_secs = [
+        [(0.965, -0.58, 0.130), (0.992, -0.58, 0.135), (0.982, -0.58, 0.175), (0.965, -0.58, 0.175)],
+        [(0.975, -0.78, 0.132), (1.018, -0.78, 0.142), (1.004, -0.78, 0.232), (0.975, -0.78, 0.232)],
+        [(0.985, -0.96, 0.136), (1.020, -0.96, 0.148), (1.008, -0.96, 0.245), (0.985, -0.96, 0.245)],
+    ]
+    create_lofted_solid(
+        "Body_SideSkirt_RearWinglet", winglet_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # 4.4 FILETES ROSSO SV AUTENTICOS (continuos y sin solapes sobre la piel Subsurf 2)
+    n_vu = Vector((0.28, 0.25, 0.92)).normalized()
+    v_upper_ctrl = [
+        (p[0] + n_vu.x * 0.004, p[1] + n_vu.y * 0.004, p[2] + n_vu.z * 0.004 - 0.010 * S.smoothstep(2.15, 2.415, p[1]))
+        for p in S.BONNET_EDGE_PTS
+    ]
+    v_upper_pts = S.catmull_rom_chain(v_upper_ctrl, 28)
+    create_ribbon_strip(
+        "Trim_RossoSV_FrontV_Upper",
+        v_upper_pts,
+        [n_vu for _ in v_upper_pts],
+        half_width=0.0068, thickness=0.0048, collection=col, mat=mats["paint_red"], mirror_x=True,
+    )
+
+    v_lower_pts = S.catmull_rom_chain([
+        (0.365, +2.417, 0.420),
+        (0.556, +2.357, 0.342),
+        (0.767, +2.277, 0.250),
+        (0.937, +2.197, 0.170),
+        (0.967, +2.060, 0.158),
+    ], 22)
+    create_ribbon_strip(
+        "Trim_RossoSV_FrontV_Lower",
+        v_lower_pts,
+        [Vector((0.35, 0.88, 0.32)).normalized() for _ in v_lower_pts],
+        half_width=0.0064, thickness=0.0045, collection=col, mat=mats["paint_red"], mirror_x=True,
+    )
+
+    n_rb = Vector((0.42, 0.05, 0.90)).normalized()
+    roof_red_ctrl = [
+        (0.758, +1.300, 0.793),
+        (0.695, +0.960, 0.935),
+        (0.621, +0.600, 1.061),
+        (0.559, +0.240, 1.137),
+        (0.548, -0.040, 1.149),
+        (0.555, -0.360, 1.141),
+        (0.578, -0.700, 1.103),
+        (0.558, -1.060, 1.048),
+        (0.578, -1.420, 0.989),
+        (0.608, -1.780, 0.931),
+        (0.631, -2.060, 0.887),
+    ]
+    roof_red_pts = S.catmull_rom_chain(
+        [(p[0] + n_rb.x * 0.0035, p[1], p[2] + n_rb.z * 0.0035) for p in roof_red_ctrl],
+        40,
+    )
+    create_ribbon_strip(
+        "Trim_RossoSV_RoofButtress_Line",
+        roof_red_pts,
+        [n_rb for _ in roof_red_pts],
+        half_width=0.0058, thickness=0.0044, collection=col, mat=mats["paint_red"], mirror_x=True,
+    )
+
+    skirt_red_pts = S.catmull_rom_chain(S.SIDE_SKIRT_REDLINE_PTS, 28)
+    create_ribbon_strip(
+        "Trim_RossoSV_SideSkirt_Line",
+        skirt_red_pts,
+        [Vector((0.96, 0.0, 0.28)).normalized() for _ in skirt_red_pts],
+        half_width=0.0052, thickness=0.0038, collection=col, mat=mats["paint_red"], mirror_x=True,
+    )
+
+    rear_slash_pts = S.catmull_rom_chain([
+        (0.998, -1.790, 0.565),
+        (0.955, -1.965, 0.618),
+        (0.892, -2.145, 0.662),
+    ], 12)
+    create_ribbon_strip(
+        "Trim_RossoSV_RearCorner_Slash",
+        rear_slash_pts,
+        [Vector((0.86, -0.48, 0.16)).normalized() for _ in rear_slash_pts],
+        half_width=0.0048, thickness=0.0035, collection=col, mat=mats["paint_red"], mirror_x=True,
     )
 
 
+# =============================================================================
+# 5. PUNTO DE ENTRADA PRINCIPAL DE FASE 2
+# =============================================================================
 def build_exterior_body(root_col, mats):
     col = get_or_create_collection("01_Body_Exterior", root_col)
-    build_bonnet(col, mats)
-    build_front_fenders(col, mats)
-    build_roof_and_buttresses(col, mats)
-    build_rear_quarter_haunches(col, mats)
-    build_rear_fascia_and_chassis(col, mats)
+    P, TAG = compute_master_body_grid()
+
+    bm_main = extract_panel_bmesh(
+        P, TAG, target_tag="BODY_MAIN", side=+1,
+        gap_inset=0.0020, flange_depth=0.020, skip_x0=True,
+    )
+    create_manifold_panel_from_bmesh(
+        "Body_Continuous_ClassA_Shell", bm_main, col, mat=mats["paint_black"],
+        mirror_x=True, mirror_clip=True, subsurf=2, solidify=0.0045, weighted_normal=True,
+    )
+
+    bm_bonnet = extract_panel_bmesh(
+        P, TAG, target_tag="BONNET", side=+1,
+        gap_inset=0.0020, flange_depth=0.015, skip_x0=True,
+    )
+    create_manifold_panel_from_bmesh(
+        "Body_Bonnet_Arrow_Panel", bm_bonnet, col, mat=mats["paint_black"],
+        mirror_x=True, mirror_clip=True, subsurf=2, solidify=0.0040, weighted_normal=True,
+        preferred_dir=Vector((0.0, 0.25, 0.96)),
+    )
+
+    _build_watertight_monofuselage_and_ducts(col, mats)
+    _build_exterior_sculpted_accents(col, mats, P)
     return col

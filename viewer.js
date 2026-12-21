@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -10,29 +11,29 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 // CONFIGURACIÓN DE CÁMARAS CINEMATOGRÁFICAS (glTF Y-up: +X der, +Y arriba, -Z frente)
 // ============================================================================
 const CAMERA_PRESETS = {
-  hero:     { pos: [-4.45, 1.32, -4.65], target: [0.00, 0.52, -0.05], fov: 38 },
-  side:     { pos: [-6.40, 0.78,  0.00], target: [0.00, 0.54,  0.00], fov: 34 },
-  rear:     { pos: [ 4.25, 1.48,  4.75], target: [0.00, 0.58,  0.18], fov: 38 },
-  front:    { pos: [-1.85, 0.86, -3.80], target: [-0.22, 0.44, -1.95], fov: 36 },
-  wheel:    { pos: [-2.18, 0.48, -1.88], target: [-0.86, 0.35, -1.39], fov: 32 },
-  engine:   { pos: [ 0.92, 2.02,  2.48], target: [0.00, 0.80,  1.32], fov: 36 },
-  exhaust:  { pos: [ 0.72, 0.76,  4.12], target: [0.00, 0.56,  2.24], fov: 34 },
-  interior: { pos: [-1.38, 1.04,  0.22], target: [0.10, 0.58, -0.28], fov: 48, autoOpenLeft: true },
-  doors:    { pos: [-3.85, 1.82,  2.35], target: [-0.06, 0.82, -0.05], fov: 44, autoOpenBoth: true },
-  top:      { pos: [-0.05, 5.70,  0.30], target: [0.00, 0.52,  0.00], fov: 38 },
+  hero:     { pos: [-4.65, 1.28, -4.85], target: [0.00, 0.50, -0.04], fov: 38 },
+  side:     { pos: [-7.65, 0.72,  0.00], target: [0.00, 0.52,  0.00], fov: 34 },
+  rear:     { pos: [ 4.45, 1.44,  4.95], target: [0.00, 0.56,  0.14], fov: 38 },
+  front:    { pos: [-1.90, 0.84, -4.05], target: [-0.15, 0.42, -2.02], fov: 36 },
+  wheel:    { pos: [-2.18, 0.46, -1.86], target: [-0.86, 0.35, -1.39], fov: 32 },
+  engine:   { pos: [ 0.92, 2.02,  2.52], target: [0.00, 0.78,  1.32], fov: 36 },
+  exhaust:  { pos: [ 0.72, 0.78,  4.22], target: [0.00, 0.56,  2.26], fov: 34 },
+  interior: { pos: [-1.35, 1.00,  0.22], target: [0.08, 0.58, -0.32], fov: 48, autoOpenLeft: true },
+  doors:    { pos: [-3.95, 1.80,  2.42], target: [-0.06, 0.80, -0.05], fov: 44, autoOpenBoth: true },
+  top:      { pos: [-0.05, 5.85,  0.25], target: [0.00, 0.52,  0.00], fov: 38 },
 };
 
 const GALLERY_ITEMS = [
   { file: 'Render_A_Hero_Front_3Q.png', title: 'Render A — Hero 3/4 Delantera' },
   { file: 'Render_B_Side_Profile.png', title: 'Render B — Perfil Lateral' },
   { file: 'Render_C_Rear_3Q.png', title: 'Render C — 3/4 Trasera' },
-  { file: 'Render_D_Front_Detail.png', title: 'Render D — Detalle Frontal, Capó & Splitter Omega' },
+  { file: 'Render_D_Front_Detail.png', title: 'Render D — Detalle Frontal, Capó & Splitter Carbono' },
   { file: 'Render_E_Interior_Engine_DoorOpen.png', title: 'Render E — Puerta de Tijera Abierta, Cabina & V12' },
-  { file: 'Render_F_Engine_RearAero_Detail.png', title: 'Render F — Alerón Biplano, Branquias & Motor V12' },
-  { file: 'Render_G_Wheel_Brake_Detail.png', title: 'Render G — Llanta Monolocker 20", Bridgestone & CCM-R Plus' },
-  { file: 'Render_H_Headlight_Detail.png', title: 'Render H — Faro Y-LED & Ópticas Matrix' },
+  { file: 'Render_F_Engine_RearAero_Detail.png', title: 'Render F — Alerón Cuello de Cisne, Branquias & Motor V12' },
+  { file: 'Render_G_Wheel_Brake_Detail.png', title: 'Render G — Llanta 3D-Superlight Dromos, Potenza Race R & CCM-R Plus' },
+  { file: 'Render_H_Headlight_Detail.png', title: 'Render H — Faro Y-DRL & Ópticas LED Matrix' },
   { file: 'Render_I_Interior_Cockpit_Detail.png', title: 'Render I — Interior Cockpit, Volante GT3 & Q-Citura' },
-  { file: 'Render_J_Exhaust_Diffuser_Detail.png', title: 'Render J — Escapes Hexagonales, Difusor & Placa' },
+  { file: 'Render_J_Exhaust_Diffuser_Detail.png', title: 'Render J — Escapes Hexagonales Dobles, Difusor & Placa' },
   { file: 'Render_K_Engine_V12_Detail.png', title: 'Render K — Motor V12 6.5L Expuesto' },
   { file: 'Render_Ortho_Side_Overlay.png', title: 'Verificación Ortográfica 1:1 sobre Referencia Oficial' },
 ];
@@ -42,8 +43,8 @@ const GALLERY_ITEMS = [
 // ============================================================================
 const container = document.getElementById('canvas-wrap');
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x060709);
-scene.fog = new THREE.FogExp2(0x060709, 0.052);
+scene.background = new THREE.Color(0x090b10);
+scene.fog = new THREE.FogExp2(0x090b10, 0.046);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.05, 120);
 camera.position.set(...CAMERA_PRESETS.hero.pos);
@@ -55,10 +56,12 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.25;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 container.appendChild(renderer.domElement);
 
 // Post-procesado con Bloom óptico calibrado SOLO para LEDs Y y pantallas (threshold alto = cero halos en carrocería!)
@@ -70,9 +73,9 @@ try {
   composer.addPass(new RenderPass(scene, camera));
   bloomPass = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.22,  // strength elegante y contenido
-    0.34,  // radius limpio
-    2.65   // threshold alto: solo brillan los LEDs emisivos, JAMÁS el clearcoat del techo!
+    0.20,  // strength elegante y contenido
+    0.32,  // radius limpio
+    2.45   // threshold alto: solo brillan los LEDs emisivos, JAMÁS el clearcoat del techo!
   );
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
@@ -128,7 +131,7 @@ function createFeatheredSoftboxTexture(colorHex, intensity) {
 function createStudioEnvironment(mode = 'dark') {
   const envScene = new THREE.Scene();
   const isShowroom = mode === 'showroom';
-  envScene.background = new THREE.Color(isShowroom ? 0x16181e : 0x040507);
+  envScene.background = new THREE.Color(isShowroom ? 0x1a1e26 : 0x090b10);
 
   const addSoftbox = (w, h, pos, lookAt, colorHex, intensity) => {
     const geo = new THREE.PlaneGeometry(w, h);
@@ -139,22 +142,22 @@ function createStudioEnvironment(mode = 'dark') {
     envScene.add(mesh);
   };
 
-  // Tira cenital automotriz degradada (cero rectángulos duros ni halos quemados en el techo!)
-  addSoftbox(2.6, 10.5, [0.55, 6.6, 0.0], [0, 0.5, 0], 0xf6f9ff, isShowroom ? 2.45 : 1.85);
+  // Tira cenital automotriz degradada (desplazada para evitar reflejo puntual en parabrisas!)
+  addSoftbox(2.8, 11.0, [0.85, 7.2, 0.35], [0, 0.5, 0], 0xf6f9ff, isShowroom ? 2.40 : 1.75);
   // Tiras laterales largas suaves (definen la escultura de puertas, aletas 20"/21" y fibra de carbono)
-  addSoftbox(11.0, 1.85, [-7.2, 2.35, 0.0], [0, 0.55, 0], 0xeef5ff, isShowroom ? 2.20 : 1.55);
-  addSoftbox(11.0, 1.85, [ 7.2, 2.35, 0.0], [0, 0.55, 0], 0xeef5ff, isShowroom ? 2.15 : 1.50);
-  // Relleno frontal suave (splitter Omega, llantas Monolocker y pinzas rojas)
-  addSoftbox(7.2, 2.2, [-2.4, 2.2, -7.6], [0, 0.5, -1.0], 0xfff8f2, isShowroom ? 2.05 : 1.55);
-  addSoftbox(6.0, 1.8, [ 2.2, 1.5, -7.4], [0, 0.4, -1.0], 0xeaf2ff, isShowroom ? 1.45 : 0.95);
-  // Luz trasera alta (alerón biplano, escapes hexagonales, difusor y V12)
-  addSoftbox(7.5, 2.2, [ 2.4, 3.1,  7.4], [0, 0.7,  1.2], 0xf5f8ff, isShowroom ? 2.10 : 1.60);
-  addSoftbox(5.0, 1.5, [-2.6, 2.3,  6.8], [0, 0.6,  1.0], 0xe8f0ff, isShowroom ? 1.50 : 1.05);
+  addSoftbox(12.0, 2.20, [-7.2, 2.25, 0.0], [0, 0.55, 0], 0xeef5ff, isShowroom ? 2.45 : 1.95);
+  addSoftbox(12.0, 2.20, [ 7.2, 2.25, 0.0], [0, 0.55, 0], 0xeef5ff, isShowroom ? 2.40 : 1.90);
+  // Relleno frontal suave (splitter carbono, matrícula REVUELTO SV, llantas Dromos y pinzas rojas)
+  addSoftbox(7.8, 2.4, [-2.4, 2.1, -7.6], [0, 0.5, -1.0], 0xfff8f2, isShowroom ? 2.25 : 1.85);
+  addSoftbox(6.8, 2.0, [ 2.2, 1.6, -7.4], [0, 0.4, -1.0], 0xeaf2ff, isShowroom ? 1.65 : 1.30);
+  // Luz trasera alta (alerón cuello de cisne, escapes hexagonales, difusor y V12)
+  addSoftbox(7.8, 2.4, [ 2.4, 3.1,  7.4], [0, 0.7,  1.2], 0xf5f8ff, isShowroom ? 2.30 : 1.90);
+  addSoftbox(5.6, 1.8, [-2.6, 2.3,  6.8], [0, 0.6,  1.0], 0xe8f0ff, isShowroom ? 1.75 : 1.35);
   // Sutilísimo matiz cálido-rojo lejano (jamás tiñe la carrocería negra!)
-  addSoftbox(3.0, 4.0, [-6.5, 3.0,  7.5], [0, 0.8,  0.0], 0xdd2020, isShowroom ? 0.16 : 0.24);
+  addSoftbox(3.0, 4.0, [-6.5, 3.0,  7.5], [0, 0.8,  0.0], 0xdd2020, isShowroom ? 0.16 : 0.22);
 
   if (isShowroom) {
-    addSoftbox(14.0, 14.0, [0, 8.8, 0], [0, 0, 0], 0xdce4f0, 0.72);
+    addSoftbox(14.0, 14.0, [0, 8.8, 0], [0, 0, 0], 0xdce4f0, 0.78);
   }
 
   const rt = pmremGenerator.fromScene(envScene, 0.04);
@@ -166,7 +169,7 @@ const envShowroom = createStudioEnvironment('showroom');
 scene.environment = envDark;
 
 // Luces directas sutiles para sombras suaves y lectura de cabina/motor V12
-const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.05);
+const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.20);
 keyLight.position.set(-4.5, 6.8, -5.2);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(2048, 2048);
@@ -179,15 +182,15 @@ keyLight.shadow.camera.bottom = -4;
 keyLight.shadow.bias = -0.0005;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0xdce8ff, 0.72);
+const rimLight = new THREE.DirectionalLight(0xdce8ff, 0.85);
 rimLight.position.set(4.8, 4.2, 5.5);
 scene.add(rimLight);
 
 // Luz hemisférica difusa suave (revela cabina Q-Citura y V12 sin generar puntos especulares sobre el clearcoat!)
-const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x161820, 0.58);
+const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x1a1e28, 0.72);
 scene.add(hemiLight);
 
-const engineFill = new THREE.DirectionalLight(0xfff4e6, 0.45);
+const engineFill = new THREE.DirectionalLight(0xfff4e6, 0.55);
 engineFill.position.set(1.5, 5.5, 3.8);
 scene.add(engineFill);
 
@@ -263,7 +266,7 @@ function createContactShadow() {
 scene.add(createContactShadow());
 
 // ============================================================================
-// CARGA DEL MODELO GLB SIN PÉRDIDA (747.648 TRIÁNGULOS + PIVOTES DE PUERTAS)
+// CARGA DEL MODELO GLB (222.740 TRIÁNGULOS · EXT_meshopt_compression + WebP)
 // ============================================================================
 let carRoot = null;
 let pivotDoorL = null;
@@ -296,6 +299,7 @@ const loaderOverlay = document.getElementById('loader-overlay');
 
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
 
 loader.load(
   './assets/model/Lamborghini_Revuelto_SV_Black_Red.glb',
@@ -328,7 +332,7 @@ loader.load(
           if (n.startsWith('Glass_') && n !== 'Glass_Projector_Optic') {
             m.transparent = true;
             m.depthWrite = false;
-            m.envMapIntensity = 1.85;
+            m.envMapIntensity = 1.90;
             obj.castShadow = false;
           } else {
             obj.castShadow = true;
@@ -336,16 +340,23 @@ loader.load(
           }
 
           if (n === 'Paint_Obsidian_Black') {
-            m.envMapIntensity = 1.75;
-            if (m.normalScale) m.normalScale.set(0.32, 0.32);
+            m.envMapIntensity = 1.95;
+            if (m.normalScale) m.normalScale.set(0.18, 0.18);
           } else if (n.startsWith('Carbon_Fiber_')) {
-            m.envMapIntensity = 1.50;
+            m.envMapIntensity = 1.55;
           } else if (n.startsWith('Paint_') || n === 'Caliper_Rosso_Red') {
             m.envMapIntensity = 1.45;
           } else if (n.startsWith('Metal_') || n === 'Brake_Disc_Ceramic' || n.startsWith('Wheel_')) {
-            m.envMapIntensity = 1.35;
+            m.envMapIntensity = 1.40;
           } else {
-            m.envMapIntensity = 1.15;
+            m.envMapIntensity = 1.20;
+          }
+
+          if (n === 'LED_Taillight_Red') {
+            m.color.setRGB(0.42, 0.0, 0.0);
+            m.emissive.setRGB(0.95, 0.0, 0.0);
+            m.emissiveIntensity = 1.65;
+            m.roughness = 0.35;
           }
 
           if (m.emissive && (m.emissive.r > 0.01 || m.emissive.g > 0.01 || m.emissive.b > 0.01 || m.emissiveMap)) {
@@ -358,6 +369,7 @@ loader.load(
     });
 
     scene.add(carRoot);
+    renderer.shadowMap.needsUpdate = true;
 
     const statsEl = document.getElementById('mesh-stats');
     if (statsEl) {
@@ -631,14 +643,16 @@ function easeInOutCubic(x) {
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
+const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.08);
   if (activeTab !== '3d') return;
 
-  // Transición suave y ágil de cámara
+  // Transición suave y ágil de cámara (inmediata si prefers-reduced-motion está activo)
   if (camTransition.active) {
-    camTransition.t = Math.min(1, camTransition.t + dt * 1.45);
+    camTransition.t = prefersReducedMotion ? 1 : Math.min(1, camTransition.t + dt * 1.45);
     const e = easeInOutCubic(camTransition.t);
     camera.position.lerpVectors(camTransition.startPos, camTransition.endPos, e);
     controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, e);
@@ -648,9 +662,12 @@ function animate() {
   }
 
   // Animación fluida de puertas de tijera Lamborghini
-  const doorSpeed = dt * 3.2;
-  doorAnim.currentL += (doorAnim.targetL - doorAnim.currentL) * Math.min(1, doorSpeed);
-  doorAnim.currentR += (doorAnim.targetR - doorAnim.currentR) * Math.min(1, doorSpeed);
+  const doorSpeed = prefersReducedMotion ? 1.0 : Math.min(1, dt * 3.2);
+  const doorMoving =
+    Math.abs(doorAnim.targetL - doorAnim.currentL) > 0.001 ||
+    Math.abs(doorAnim.targetR - doorAnim.currentR) > 0.001;
+  doorAnim.currentL += (doorAnim.targetL - doorAnim.currentL) * doorSpeed;
+  doorAnim.currentR += (doorAnim.targetR - doorAnim.currentR) * doorSpeed;
 
   if (pivotDoorL) {
     const f = easeInOutCubic(Math.max(0, Math.min(1, doorAnim.currentL)));
@@ -659,6 +676,9 @@ function animate() {
   if (pivotDoorR) {
     const f = easeInOutCubic(Math.max(0, Math.min(1, doorAnim.currentR)));
     pivotDoorR.rotation.set(OPEN_ROT_R.x * f, OPEN_ROT_R.y * f, OPEN_ROT_R.z * f, 'XYZ');
+  }
+  if (doorMoving) {
+    renderer.shadowMap.needsUpdate = true;
   }
 
   controls.update();

@@ -1,875 +1,793 @@
 # -*- coding: utf-8 -*-
 """
-Sistema de materiales PBR v2 (Blender 5.2 Cycles — AgX Medium High Contrast):
-  - Negro Obsidiana Metálico unificado para TODA la carrocería (capó, techo, aletas, puertas, zaga)
-    con micro-flakes metálicos reales (color + normal) y clearcoat líquido sin manchas quemadas
-  - Fibra de carbono tejida 2x2 real (Glossy, Satin e Interior) reservada a splitter, aerodinámica,
-    faldones, entradas, alerón, difusor e interior
-  - Rojo Rosso SV sobrio y profundo para acentos estratégicos y pinzas CCM-R Plus
-  - Diferenciación clara de Cuero Negro satinado vs Alcantara Corsa-Tex aterciopelada en cabina
-  - Matrícula 2048x512 de alta nitidez y pantallas digitales empaquetadas (sin kerning roto!)
-  - Suelo de hormigón arquitectónico carbón mate-satinado SIN reflejos blancos quemados
+materials.py — Sistema de materiales PBR fisicamente precisos + mapas de normales
+RGB tangent-space (OpenGL +Y, media ~(128,128,255), Non-Color) + texturas decal
+2D de alta nitidez para el Lamborghini Revuelto SV (Fase 6, Blender 5.2 LTS).
+
+Garantias tecnicas:
+  - Paint_Obsidian_Black: base dielectrica oscura con micro-flake sutil (metallic=0.14,
+    NO 0.52!) + clearcoat liquido (Coat Weight=1.0) + mapa normal RGB tangent-space real
+  - TODOS los normal maps se generan en NumPy (gradiente Scharr tileable -> RGB OpenGL +Y
+    centrado en (128, 128, 255)), se escriben como PNG 8-bit reales, se cargan con
+    colorspace='Non-Color' y se conectan exclusivamente via ShaderNodeNormalMap (0 Bump!)
+  - Cero texturas negras, cero mapas de altura en escala de grises en normalTexture
+  - Decals nitidos con tipografia real PIL (placa REVUELTO SV, flanco Bridgestone Potenza
+    Race R, pinza Lamborghini, escudo Bull Crest y 3 pantallas digitales de cabina).
 """
+import os
 import math
+import tempfile
 import bpy
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+TEX_CACHE_DIR = os.path.join(tempfile.gettempdir(), "revuelto_sv_tex_cache")
+os.makedirs(TEX_CACHE_DIR, exist_ok=True)
 
 
+# =============================================================================
+# 1. UTILIDADES DE GENERACION PNG 8-BIT + NORMAL MAPS TANGENT-SPACE RGB (OpenGL +Y)
+# =============================================================================
+def _find_ttf(candidates):
+    search_dirs = [
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/truetype/freefont",
+        "/Library/Fonts",
+        r"C:\Windows\Fonts",
+    ]
+    for name in candidates:
+        for d in search_dirs:
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def _load_pil_font(bold=True, italic=False, size=48):
+    if italic:
+        cands = ["LiberationSerif-BoldItalic.ttf", "LiberationSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf", "georgiai.ttf"]
+    elif bold:
+        cands = ["LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf", "bahnschrift.ttf"]
+    else:
+        cands = ["LiberationSans-Regular.ttf", "DejaVuSans.ttf", "NotoSans-Regular.ttf"]
+    p = _find_ttf(cands)
+    if p:
+        try:
+            return ImageFont.truetype(p, size=size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def _save_and_load_png(name, pil_im, non_color=False):
+    """
+    Escribe un PNG 8-bit real en disco, lo carga en Blender y lo empaqueta en el .blend.
+    Garantiza exportacion glTF 100% fiel (evita el fallo de texturas negras de Generated+pack).
+    """
+    fname = f"{name}.png"
+    fpath = os.path.join(TEX_CACHE_DIR, fname)
+    if pil_im.mode not in ("RGB", "RGBA"):
+        pil_im = pil_im.convert("RGBA")
+    pil_im.save(fpath, format="PNG")
+
+    if name in bpy.data.images:
+        bpy.data.images.remove(bpy.data.images[name])
+    img = bpy.data.images.load(fpath, check_existing=False)
+    img.name = name
+    img.colorspace_settings.name = "Non-Color" if non_color else "sRGB"
+    img.pack()
+    return img
+
+
+def height_to_normal_pil(height_2d, strength=2.0):
+    """
+    Convierte un campo de altura 2D float32 [0..1] tileable en un mapa de normales
+    RGB tangent-space OpenGL (+X derecha, +Y arriba, +Z fuera), media ~(128, 128, 255).
+    """
+    h = np.asarray(height_2d, dtype=np.float32)
+    # Gradiente Scharr 3x3 periodico (suave, isotropico y 100% tileable!)
+    dx = (
+        3.0 * (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1))
+        + 10.0 * (np.roll(np.roll(h, -1, axis=1), 0, axis=0) - np.roll(np.roll(h, 1, axis=1), 0, axis=0))
+        + 3.0 * (np.roll(np.roll(h, -1, axis=1), -1, axis=0) - np.roll(np.roll(h, 1, axis=1), -1, axis=0))
+        + 3.0 * (np.roll(np.roll(h, -1, axis=1), 1, axis=0) - np.roll(np.roll(h, 1, axis=1), 1, axis=0))
+    ) / 32.0
+    # Eje Y de imagen crece hacia abajo -> invertir signo para OpenGL +Y hacia arriba!
+    dy = -(
+        3.0 * (np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0))
+        + 10.0 * (np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0))
+        + 3.0 * (np.roll(np.roll(h, -1, axis=0), -1, axis=1) - np.roll(np.roll(h, 1, axis=0), -1, axis=1))
+        + 3.0 * (np.roll(np.roll(h, -1, axis=0), 1, axis=1) - np.roll(np.roll(h, 1, axis=0), 1, axis=1))
+    ) / 32.0
+
+    nx = -dx * float(strength)
+    ny = -dy * float(strength)
+    nz = np.ones_like(h, dtype=np.float32)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-12)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+
+    rgb = np.zeros((h.shape[0], h.shape[1], 3), dtype=np.uint8)
+    rgb[:, :, 0] = np.clip(np.round((nx * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    rgb[:, :, 1] = np.clip(np.round((ny * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    rgb[:, :, 2] = np.clip(np.round((nz * 0.5 + 0.5) * 255.0), 128, 255).astype(np.uint8)
+    return Image.fromarray(rgb, mode="RGB")
+
+
+def _tileable_fbm(n=512, octaves=4, base_freq=8, seed=17):
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((n, n), dtype=np.float32)
+    w_tot = 0.0
+    for k in range(octaves):
+        freq = base_freq * (2 ** k)
+        grid = rng.random((freq, freq), dtype=np.float32)
+        yy, xx = np.mgrid[0:n, 0:n].astype(np.float32) * (freq / float(n))
+        x0 = np.floor(xx).astype(np.int32) % freq
+        y0 = np.floor(yy).astype(np.int32) % freq
+        x1 = (x0 + 1) % freq
+        y1 = (y0 + 1) % freq
+        fx = xx - np.floor(xx)
+        fy = yy - np.floor(yy)
+        # Smoothstep hermite interpolation for organic gradients
+        fx = fx * fx * (3.0 - 2.0 * fx)
+        fy = fy * fy * (3.0 - 2.0 * fy)
+        v = (
+            grid[y0, x0] * (1 - fx) * (1 - fy)
+            + grid[y0, x1] * fx * (1 - fy)
+            + grid[y1, x0] * (1 - fx) * fy
+            + grid[y1, x1] * fx * fy
+        )
+        w = 0.5 ** k
+        acc += v * w
+        w_tot += w
+    return acc / max(w_tot, 1e-6)
+
+
+# =============================================================================
+# 2. GENERADORES DE TEXTURAS PBR DE ALTA RESOLUCION (1K-2K)
+# =============================================================================
+def _gen_paint_microflake_normal(n=512, seed=42):
+    """Micro-flakes metalicos finos bajo el clearcoat de Paint_Obsidian_Black (media ~(128,128,255))."""
+    rng = np.random.default_rng(seed)
+    # Campo suave de micro-facetas de aluminio metalizado
+    raw = rng.normal(0.0, 1.0, (n, n)).astype(np.float32)
+    # Suavizado ligero 3x3 para evitar aliasing y dar brillo fino realista
+    sm = (raw + np.roll(raw, 1, 0) + np.roll(raw, -1, 0) + np.roll(raw, 1, 1) + np.roll(raw, -1, 1)) / 5.0
+    h = np.clip(0.5 + 0.16 * sm, 0.0, 1.0)
+    return _save_and_load_png("Tex_Paint_Microflake_NRM", height_to_normal_pil(h, strength=1.4), non_color=True)
+
+
+def _gen_carbon_2x2_textures(n=512):
+    """Tejido real de fibra de carbono 2x2 twill (Albedo + Normal Map RGB tangent-space)."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    cells = 16.0  # 16 hilos por mosaico
+    u = xx / n * cells
+    v = yy / n * cells
+    iu = np.floor(u).astype(np.int32)
+    iv = np.floor(v).astype(np.int32)
+    fu = u - iu
+    fv = v - iv
+
+    # Patron twill 2x2: (iu + iv) % 4 < 2 => trama horizontal, si no urdimbre vertical
+    is_h = ((iu + iv) % 4) < 2
+    arch_h = np.sin(fu * math.pi) * (0.45 + 0.55 * np.sin(fv * math.pi))
+    arch_v = np.sin(fv * math.pi) * (0.45 + 0.55 * np.sin(fu * math.pi))
+    h = np.where(is_h, arch_h, arch_v).astype(np.float32)
+    # Micro-estriado de filamentos dentro de cada mecha
+    fil_h = 0.06 * np.sin(fv * math.pi * 12.0)
+    fil_v = 0.06 * np.sin(fu * math.pi * 12.0)
+    h = np.clip(h + np.where(is_h, fil_h, fil_v), 0.0, 1.0)
+
+    # Albedo sRGB realista: contraste entre mechas horizontales y verticales bajo barniz
+    tone = np.where(is_h, 0.11 + 0.13 * h, 0.055 + 0.075 * h)
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    rgb[:, :, 0] = np.clip(tone * 255.0 * 0.96, 0, 255).astype(np.uint8)
+    rgb[:, :, 1] = np.clip(tone * 255.0 * 0.98, 0, 255).astype(np.uint8)
+    rgb[:, :, 2] = np.clip(tone * 255.0 * 1.04, 0, 255).astype(np.uint8)
+
+    img_col = _save_and_load_png("Tex_Carbon_2x2_COL", Image.fromarray(rgb, "RGB"), non_color=False)
+    img_nrm = _save_and_load_png("Tex_Carbon_2x2_NRM", height_to_normal_pil(h, strength=3.6), non_color=True)
+    return img_col, img_nrm
+
+
+def _gen_hex_grille_textures(n=512):
+    """Malla hexagonal Lamborghini (panal oscuro perforado) con albedo y normal map RGB real."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    # Rejilla hexagonal periodica tileable (nx=16, ny=18 aproximando sqrt(3))
+    sx = 16.0
+    sy = 16.0 / math.sqrt(3.0) * 2.0  # ~18.47 -> usar 18 para tileado perfecto!
+    gx = xx / n * sx
+    gy = yy / n * 18.0
+    # Distancia al centro del hexagono mas cercano (2 sub-rejillas desplazadas)
+    def hex_dist(px, py):
+        fx = np.abs((px % 1.0) - 0.5)
+        fy = np.abs((py % 1.0) - 0.5)
+        return np.maximum(fx * 2.0, fx + fy * 1.732)
+
+    d1 = hex_dist(gx, gy)
+    d2 = hex_dist(gx + 0.5, gy + 0.5)
+    d = np.minimum(d1, d2)
+    # Alambre hexagonal en d > 0.72, hueco profundo en d < 0.68
+    wire = np.clip((d - 0.66) / 0.14, 0.0, 1.0)
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    v_col = (0.012 + 0.15 * wire) * 255.0
+    rgb[:, :, 0] = np.clip(v_col * 0.96, 0, 255).astype(np.uint8)
+    rgb[:, :, 1] = np.clip(v_col * 0.98, 0, 255).astype(np.uint8)
+    rgb[:, :, 2] = np.clip(v_col * 1.04, 0, 255).astype(np.uint8)
+
+    img_col = _save_and_load_png("Tex_HexGrille_COL", Image.fromarray(rgb, "RGB"), non_color=False)
+    img_nrm = _save_and_load_png("Tex_HexGrille_NRM", height_to_normal_pil(wire, strength=4.2), non_color=True)
+    return img_col, img_nrm
+
+
+def _gen_brake_ccmr_textures(n=1024):
+    """Disco carboceramico CCM-R Plus con taladros cruzados reales, veta SiC y surcos concentricos."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    u = (xx / n - 0.5) * 2.0
+    v = (yy / n - 0.5) * 2.0
+    r = np.sqrt(u * u + v * v)
+    ang = np.arctan2(v, u)
+
+    # Anillos de friccion + grano micro-cristalino SiC
+    rings = 0.5 + 0.5 * np.sin(r * 220.0)
+    grain = _tileable_fbm(n=n, octaves=4, base_freq=32, seed=7)
+    base_h = 0.65 + 0.12 * rings + 0.18 * grain
+
+    # Patron autentico de perforaciones curvas CCM-R Plus (24 grupos de 4 taladros radiales!)
+    holes = np.zeros((n, n), dtype=np.float32)
+    for k in range(24):
+        a0 = 2.0 * math.pi * k / 24.0
+        for j, rr in enumerate((0.60, 0.70, 0.80, 0.90)):
+            aa = a0 + j * 0.055
+            hx = rr * math.cos(aa)
+            hy = rr * math.sin(aa)
+            dist = np.sqrt((u - hx) ** 2 + (v - hy) ** 2)
+            holes = np.maximum(holes, np.clip(1.0 - (dist - 0.011) / 0.006, 0.0, 1.0))
+
+    h = np.clip(base_h * (1.0 - 0.88 * holes), 0.0, 1.0)
+    col_val = (0.16 + 0.18 * base_h) * (1.0 - 0.92 * holes)
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    rgb[:, :, 0] = np.clip(col_val * 255.0 * 0.96, 0, 255).astype(np.uint8)
+    rgb[:, :, 1] = np.clip(col_val * 255.0 * 0.98, 0, 255).astype(np.uint8)
+    rgb[:, :, 2] = np.clip(col_val * 255.0 * 1.04, 0, 255).astype(np.uint8)
+
+    img_col = _save_and_load_png("Tex_BrakeCCM_COL", Image.fromarray(rgb, "RGB"), non_color=False)
+    img_nrm = _save_and_load_png("Tex_BrakeCCM_NRM", height_to_normal_pil(h, strength=3.8), non_color=True)
+    return img_col, img_nrm
+
+
+def _gen_qcitura_hex_textures(n=512):
+    """Alcantara acolchada Q-Citura hexagonal Lamborghini con pespunte rojo sutil + normal RGB."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    gx = xx / n * 8.0
+    gy = yy / n * 9.0
+
+    def hex_dist(px, py):
+        fx = np.abs((px % 1.0) - 0.5)
+        fy = np.abs((py % 1.0) - 0.5)
+        return np.maximum(fx * 2.0, fx + fy * 1.732)
+
+    d = np.minimum(hex_dist(gx, gy), hex_dist(gx + 0.5, gy + 0.5))
+    # Almohadilla abombada en el centro del hexagono, costura hundida en el borde d ~ 0.95
+    pillow = np.clip(1.0 - (d / 0.98) ** 2.4, 0.0, 1.0)
+    stitch = np.clip((d - 0.90) / 0.08, 0.0, 1.0)
+    # Pespunte discontinuo fino en rojo oscuro Rosso SV
+    dash = (np.sin((xx + yy) * 0.55) > 0.15).astype(np.float32) * stitch
+
+    noise = _tileable_fbm(n=n, octaves=3, base_freq=32, seed=51)
+    h = np.clip(0.15 + 0.78 * pillow + 0.07 * noise, 0.0, 1.0)
+
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    base = 0.048 + 0.025 * pillow + 0.012 * noise
+    r_ch = base * (1.0 - dash) + 0.58 * dash
+    g_ch = base * (1.0 - dash) + 0.025 * dash
+    b_ch = base * 1.08 * (1.0 - dash) + 0.022 * dash
+    rgb[:, :, 0] = np.clip(r_ch * 255.0, 0, 255).astype(np.uint8)
+    rgb[:, :, 1] = np.clip(g_ch * 255.0, 0, 255).astype(np.uint8)
+    rgb[:, :, 2] = np.clip(b_ch * 255.0, 0, 255).astype(np.uint8)
+
+    img_col = _save_and_load_png("Tex_QCitura_Hex_COL", Image.fromarray(rgb, "RGB"), non_color=False)
+    img_nrm = _save_and_load_png("Tex_QCitura_Hex_NRM", height_to_normal_pil(h, strength=4.0), non_color=True)
+    return img_col, img_nrm
+
+
+def _gen_tire_sidewall_textures(n=1024):
+    """
+    Flanco radial de alta resolucion Bridgestone Potenza Race R para la malla anular unica por rueda
+    (0 objetos FONT!). Genera albedo moldeado en caucho + mapa normal RGB en relieve!
+    """
+    im = Image.new("RGB", (n, n), (18, 19, 21))
+    h_im = Image.new("L", (n, n), 120)
+    d_col = ImageDraw.Draw(im)
+    d_h = ImageDraw.Draw(h_im)
+
+    cx, cy = n // 2, n // 2
+    # Anillos moldeados concentricos finos en el flanco del neumatico
+    for frac, lw, c_rgb, c_h in [
+        (0.465, 3, (28, 29, 32), 165),
+        (0.452, 2, (12, 13, 15), 85),
+        (0.390, 2, (25, 26, 29), 150),
+    ]:
+        rr = int(n * frac)
+        d_col.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=c_rgb, width=lw)
+        d_h.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=c_h, width=lw)
+
+    # Rotulado radial nitido "BRIDGESTONE", "POTENZA RACE R" y medidas a lo largo de la circunferencia
+    f_big = _load_pil_font(bold=True, italic=True, size=34)
+    f_med = _load_pil_font(bold=True, italic=False, size=24)
+
+    def draw_arc_text(text, radius_px, start_deg, step_deg, font, col_rgb, h_val):
+        for idx, ch in enumerate(text):
+            if ch == " ":
+                continue
+            ang_deg = start_deg + idx * step_deg
+            ang = math.radians(ang_deg)
+            tx = cx + radius_px * math.cos(ang)
+            ty = cy - radius_px * math.sin(ang)
+            # Renderizar caracter sobre lienzo temporal y rotarlo tangencialmente al neumatico!
+            tile = Image.new("L", (64, 64), 0)
+            dt = ImageDraw.Draw(tile)
+            dt.text((32, 32), ch, fill=255, font=font, anchor="mm")
+            rot = tile.rotate(ang_deg - 90.0, resample=Image.Resampling.BICUBIC, expand=False)
+            arr = np.array(rot, dtype=np.float32) / 255.0
+            x0, y0 = int(tx) - 32, int(ty) - 32
+            # Pegar mediante PIL composite rapido
+            patch_c = Image.new("RGB", (64, 64), col_rgb)
+            im.paste(patch_c, (x0, y0), rot)
+            patch_h = Image.new("L", (64, 64), h_val)
+            h_im.paste(patch_h, (x0, y0), rot)
+
+    r_txt = int(n * 0.422)
+    draw_arc_text("BRIDGESTONE", r_txt, 118.0, -5.2, f_big, (82, 85, 92), 225)
+    draw_arc_text("POTENZA RACE R", r_txt, 250.0, -5.0, f_big, (88, 92, 98), 230)
+    draw_arc_text("345/30 ZR21 (111Y)", r_txt, 338.0, -3.5, f_med, (66, 69, 74), 195)
+    draw_arc_text("265/35 ZR20 (99Y)", r_txt, 174.0, -3.5, f_med, (66, 69, 74), 195)
+
+    h_arr = np.array(h_im, dtype=np.float32) / 255.0
+    img_col = _save_and_load_png("Tex_Tire_Sidewall_COL", im, non_color=False)
+    img_nrm = _save_and_load_png("Tex_Tire_Sidewall_NRM", height_to_normal_pil(h_arr, strength=2.6), non_color=True)
+    return img_col, img_nrm
+
+
+def _gen_plate_sv_texture():
+    """Matricula oficial de prensa REVUELTO SV con tricolor italiana nitida (1024x256)."""
+    w, h = 1024, 256
+    im = Image.new("RGB", (w, h), (14, 15, 18))
+    d = ImageDraw.Draw(im)
+    # Marco metalico fino plateado
+    d.rectangle([10, 10, w - 10, h - 10], outline=(185, 190, 198), width=4)
+    # Texto principal "REVUELTO" en blanco plateado + "SV" en cursiva grande afilada
+    f_rev = _load_pil_font(bold=True, italic=True, size=94)
+    f_sv = _load_pil_font(bold=True, italic=True, size=132)
+    d.text((76, 116), "REVUELTO", fill=(235, 238, 244), font=f_rev, anchor="lm")
+    d.text((740, 126), "SV", fill=(242, 245, 250), font=f_sv, anchor="lm")
+    # Subrayado tricolor italiana bajo REVUELTO (igual que grid_front.jpg y grid_rear.jpg!)
+    d.rectangle([82, 182, 272, 196], fill=(10, 145, 58))
+    d.rectangle([272, 182, 462, 196], fill=(235, 238, 242))
+    d.rectangle([462, 182, 652, 196], fill=(215, 22, 24))
+    return _save_and_load_png("Tex_Plate_REVUELTO_SV", im, non_color=False)
+
+
+def _gen_lamborghini_script_texture(name, bg_rgb, fg_rgb, w=1024, h=256):
+    """Insignia nitida 'Lamborghini' en cursiva serif (para pinzas rojas, zaga y plenums V12)."""
+    im = Image.new("RGB", (w, h), bg_rgb)
+    d = ImageDraw.Draw(im)
+    f_script = _load_pil_font(bold=True, italic=True, size=128)
+    d.text((w // 2, h // 2), "Lamborghini", fill=fg_rgb, font=f_script, anchor="mm")
+    return _save_and_load_png(name, im, non_color=False)
+
+
+def _gen_bull_crest_texture(n=512):
+    """Escudo oficial Lamborghini (escudo negro + borde dorado + texto LAMBORGHINI + toro dorado)."""
+    im = Image.new("RGB", (n, n), (12, 12, 14))
+    d = ImageDraw.Draw(im)
+    # Contorno del escudo dorado
+    shield_out = [
+        (n * 0.14, n * 0.10),
+        (n * 0.86, n * 0.10),
+        (n * 0.88, n * 0.56),
+        (n * 0.50, n * 0.92),
+        (n * 0.12, n * 0.56),
+    ]
+    shield_in = [
+        (n * 0.18, n * 0.14),
+        (n * 0.82, n * 0.14),
+        (n * 0.84, n * 0.54),
+        (n * 0.50, n * 0.87),
+        (n * 0.16, n * 0.54),
+    ]
+    d.polygon(shield_out, fill=(215, 172, 62))
+    d.polygon(shield_in, fill=(14, 14, 16))
+    # Texto LAMBORGHINI en la banda superior del escudo
+    f_top = _load_pil_font(bold=True, italic=False, size=40)
+    d.text((n // 2, int(n * 0.23)), "LAMBORGHINI", fill=(228, 188, 78), font=f_top, anchor="mm")
+    # Silueta estilizada del toro dorado embistiendo en el centro del escudo
+    bull_poly = [
+        (n * 0.28, n * 0.58), (n * 0.36, n * 0.44), (n * 0.52, n * 0.40),
+        (n * 0.66, n * 0.46), (n * 0.74, n * 0.40), (n * 0.72, n * 0.50),
+        (n * 0.64, n * 0.58), (n * 0.70, n * 0.70), (n * 0.60, n * 0.66),
+        (n * 0.50, n * 0.60), (n * 0.42, n * 0.72), (n * 0.34, n * 0.68),
+    ]
+    d.polygon(bull_poly, fill=(226, 182, 68))
+    return _save_and_load_png("Tex_Bull_Crest_SV", im, non_color=False)
+
+
+def _gen_cockpit_screens():
+    """Genera las 3 pantallas digitales del Revuelto SV (12.3" piloto, 8.4" central, 9.1" copiloto)."""
+    # 1) Cuadro digital 12.3" en modo CORSA (ae_studio_18.jpg)
+    w, h = 1024, 384
+    im1 = Image.new("RGB", (w, h), (8, 10, 14))
+    d1 = ImageDraw.Draw(im1)
+    # Tacometro central circular + zona roja 9250 RPM
+    d1.arc([342, 34, 682, 354], start=140, end=40, fill=(40, 180, 220), width=14)
+    d1.arc([342, 34, 682, 354], start=325, end=40, fill=(235, 28, 28), width=16)
+    f_huge = _load_pil_font(bold=True, italic=True, size=108)
+    f_sm = _load_pil_font(bold=True, italic=False, size=28)
+    f_xs = _load_pil_font(bold=False, italic=False, size=22)
+    d1.text((512, 175), "0", fill=(242, 248, 255), font=f_huge, anchor="mm")
+    d1.text((512, 255), "KM/H  ·  CORSA", fill=(245, 52, 48), font=f_sm, anchor="mm")
+    d1.text((512, 310), "P   ·   V12 1065 CV", fill=(65, 225, 165), font=f_sm, anchor="mm")
+    # Telemetria izquierda (bateria HV / temperatura) y derecha (torque vectoring)
+    d1.rounded_rectangle([42, 66, 285, 318], radius=18, outline=(32, 95, 120), width=3)
+    d1.text((164, 118), "E-DRIVE HV", fill=(70, 215, 245), font=f_sm, anchor="mm")
+    d1.rectangle([74, 168, 245, 198], fill=(35, 210, 125))
+    d1.text((164, 245), "98%  ·  7.3 kWh", fill=(215, 225, 235), font=f_xs, anchor="mm")
+    d1.rounded_rectangle([739, 66, 982, 318], radius=18, outline=(32, 95, 120), width=3)
+    d1.text((860, 118), "AWD TORQUE", fill=(70, 215, 245), font=f_sm, anchor="mm")
+    d1.rectangle([820, 162, 900, 268], outline=(65, 230, 145), width=4)
+    d1.text((860, 294), "SV TRACK", fill=(235, 65, 58), font=f_xs, anchor="mm")
+    img_cluster = _save_and_load_png("Tex_Screen_Cluster_12in", im1, non_color=False)
+
+    # 2) Pantalla central vertical 8.4" (ae_studio_18.jpg)
+    w2, h2 = 512, 768
+    im2 = Image.new("RGB", (w2, h2), (9, 11, 15))
+    d2 = ImageDraw.Draw(im2)
+    d2.rounded_rectangle([24, 24, w2 - 24, h2 - 24], radius=22, outline=(45, 65, 85), width=3)
+    d2.text((256, 76), "REVUELTO SV", fill=(238, 242, 248), font=_load_pil_font(bold=True, italic=True, size=42), anchor="mm")
+    d2.rounded_rectangle([46, 130, 466, 360], radius=18, fill=(18, 34, 48), outline=(58, 175, 225), width=3)
+    d2.text((256, 215), "DRIVE MODE", fill=(90, 210, 248), font=f_sm, anchor="mm")
+    d2.text((256, 280), "CORSA SV", fill=(245, 58, 48), font=_load_pil_font(bold=True, italic=True, size=56), anchor="mm")
+    # 6 botones hexagonales/redondeados inferiores
+    labels = ["AERO", "NAVI", "MEDIA", "CLIMA", "TRACK", "HYBRID"]
+    for idx, lbl in enumerate(labels):
+        r, c = divmod(idx, 2)
+        bx0, by0 = 48 + c * 218, 395 + r * 110
+        d2.rounded_rectangle([bx0, by0, bx0 + 196, by0 + 92], radius=16, fill=(22, 26, 34), outline=(72, 84, 102), width=2)
+        d2.text((bx0 + 98, by0 + 46), lbl, fill=(225, 232, 242), font=f_sm, anchor="mm")
+    img_center = _save_and_load_png("Tex_Screen_Center_8in", im2, non_color=False)
+
+    # 3) Pantalla copiloto panoramica 9.1" (ae_studio_19.jpg)
+    w3, h3 = 1024, 256
+    im3 = Image.new("RGB", (w3, h3), (8, 10, 14))
+    d3 = ImageDraw.Draw(im3)
+    d3.rectangle([12, 12, w3 - 12, h3 - 12], outline=(38, 135, 165), width=3)
+    d3.text((190, 128), "0 KM/H", fill=(240, 245, 252), font=_load_pil_font(bold=True, italic=True, size=68), anchor="mm")
+    d3.text((512, 128), "P   |   HYBRID", fill=(68, 228, 165), font=_load_pil_font(bold=True, italic=False, size=58), anchor="mm")
+    d3.ellipse([780, 48, 940, 208], outline=(235, 65, 42), width=10)
+    d3.text((860, 128), "0.0 G", fill=(235, 240, 248), font=f_sm, anchor="mm")
+    img_pass = _save_and_load_png("Tex_Screen_Passenger_9in", im3, non_color=False)
+
+    return img_cluster, img_center, img_pass
+
+
+# =============================================================================
+# 3. CONSTRUCTORES DE SHADERS PBR (CYCLES + GLTF 2.0 100% COMPATIBLE!)
+# =============================================================================
 def _new_mat(name):
     if name in bpy.data.materials:
         mat = bpy.data.materials[name]
-        mat.node_tree.nodes.clear()
     else:
         mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (650, 0)
+    out.location = (640, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.location = (240, 0)
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat, nt, bsdf, out
 
 
-def _make_numpy_image(name, arr_rgba):
-    h, w, _ = arr_rgba.shape
-    if name in bpy.data.images:
-        bpy.data.images.remove(bpy.data.images[name])
-    img = bpy.data.images.new(name, width=w, height=h, alpha=True)
-    img.pixels.foreach_set(np.flipud(arr_rgba).astype(np.float32).ravel())
-    img.pack()
-    return img
+def _attach_normal_map(nt, bsdf, nrm_img, scale=10.0, strength=0.35, rot_deg=0.0):
+    """Conecta un mapa de normales RGB tangent-space via ShaderNodeNormalMap (0 Bump!)."""
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (scale, scale, scale)
+    if rot_deg != 0.0:
+        mp.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(rot_deg))
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
 
+    ti = nt.nodes.new("ShaderNodeTexImage")
+    ti.image = nrm_img
+    nt.links.new(mp.outputs["Vector"], ti.inputs["Vector"])
 
-def _draw_rect(buf, x0, y0, x1, y1, color):
-    h, w, _ = buf.shape
-    buf[max(0, int(y0 * h)):min(h, int(y1 * h)), max(0, int(x0 * w)):min(w, int(x1 * w))] = color
-
-
-def _draw_segment_text(buf, text, x_start, y_top, char_w, char_h, color, thickness=0.0035, spacing=1.18):
-    """Glifos proporcionales con anchos reales por letra (evita espacios rotos como 'REVUEL TO'!)."""
-    GLYPHS = {
-        'R': (0.95, [((0,0),(0,1)), ((0,0),(0.78,0)), ((0.78,0),(0.92,0.22)), ((0.92,0.22),(0.78,0.48)), ((0.78,0.48),(0,0.48)), ((0.45,0.48),(0.95,1))]),
-        'E': (0.85, [((0,0),(0,1)), ((0,0),(0.85,0)), ((0,0.48),(0.70,0.48)), ((0,1),(0.85,1))]),
-        'V': (0.95, [((0,0),(0.48,1)), ((0.48,1),(0.95,0))]),
-        'U': (0.92, [((0,0),(0,0.82)), ((0,0.82),(0.20,1)), ((0.20,1),(0.72,1)), ((0.72,1),(0.92,0.82)), ((0.92,0.82),(0.92,0))]),
-        'L': (0.78, [((0,0),(0,1)), ((0,1),(0.78,1))]),
-        'T': (0.86, [((0,0),(0.86,0)), ((0.43,0),(0.43,1))]),
-        'O': (0.95, [((0.18,0),(0.77,0)), ((0.77,0),(0.95,0.22)), ((0.95,0.22),(0.95,0.78)), ((0.95,0.78),(0.77,1)), ((0.77,1),(0.18,1)), ((0.18,1),(0,0.78)), ((0,0.78),(0,0.22)), ((0,0.22),(0.18,0))]),
-        'S': (0.92, [((0.92,0.06),(0.16,0.06)), ((0.16,0.06),(0.0,0.44)), ((0.0,0.44),(0.92,0.54)), ((0.92,0.54),(0.82,0.95)), ((0.82,0.95),(0.0,0.95))]),
-        'P': (0.88, [((0,0),(0,1)), ((0,0),(0.78,0)), ((0.78,0),(0.88,0.24)), ((0.88,0.24),(0.78,0.52)), ((0.78,0.52),(0,0.52))]),
-        'I': (0.45, [((0.22,0),(0.22,1)), ((0.05,0),(0.40,0)), ((0.05,1),(0.40,1))]),
-        'A': (0.95, [((0,1),(0.48,0)), ((0.48,0),(0.95,1)), ((0.20,0.62),(0.75,0.62))]),
-        'B': (0.90, [((0,0),(0,1)), ((0,0),(0.72,0)), ((0.72,0),(0.86,0.20)), ((0.86,0.20),(0.70,0.48)), ((0,0.48),(0.74,0.48)), ((0.74,0.48),(0.90,0.74)), ((0.90,0.74),(0.74,1)), ((0,1),(0.74,1))]),
-        'G': (0.94, [((0.88,0.14),(0.72,0)), ((0.72,0),(0.18,0)), ((0.18,0),(0,0.20)), ((0,0.20),(0,0.80)), ((0,0.80),(0.18,1)), ((0.18,1),(0.78,1)), ((0.78,1),(0.92,0.80)), ((0.92,0.80),(0.92,0.52)), ((0.50,0.52),(0.92,0.52))]),
-        'H': (0.92, [((0,0),(0,1)), ((0.92,0),(0.92,1)), ((0,0.48),(0.92,0.48))]),
-        'M': (1.05, [((0,1),(0,0)), ((0,0),(0.52,0.64)), ((0.52,0.64),(1.05,0)), ((1.05,0),(1.05,1))]),
-        'N': (0.94, [((0,1),(0,0)), ((0,0),(0.94,1)), ((0.94,1),(0.94,0))]),
-        '0': (0.88, [((0.16,0),(0.72,0)), ((0.72,0),(0.88,0.2)), ((0.88,0.2),(0.88,0.8)), ((0.88,0.8),(0.72,1)), ((0.72,1),(0.16,1)), ((0.16,1),(0,0.8)), ((0,0.8),(0,0.2)), ((0,0.2),(0.16,0))]),
-        '1': (0.55, [((0.35,0),(0.35,1)), ((0.10,0.20),(0.35,0))]),
-        '2': (0.88, [((0.05,0.10),(0.78,0)), ((0.78,0),(0.88,0.42)), ((0.88,0.42),(0.05,0.95)), ((0.05,0.95),(0.88,0.95))]),
-        '5': (0.88, [((0.84,0.05),(0.08,0.05)), ((0.08,0.05),(0.08,0.48)), ((0.08,0.48),(0.84,0.48)), ((0.84,0.48),(0.84,0.95)), ((0.84,0.95),(0.05,0.95))]),
-        '6': (0.88, [((0.84,0.05),(0.08,0.05)), ((0.08,0.05),(0.08,0.95)), ((0.08,0.95),(0.84,0.95)), ((0.84,0.95),(0.84,0.50)), ((0.84,0.50),(0.08,0.50))]),
-        '9': (0.88, [((0.84,0.50),(0.08,0.50)), ((0.08,0.50),(0.08,0.05)), ((0.08,0.05),(0.84,0.05)), ((0.84,0.05),(0.84,0.95)), ((0.84,0.95),(0.12,0.95))]),
-        ' ': (0.45, []),
-    }
-    h, w, _ = buf.shape
-    cx = x_start
-    rad_x = max(1, int(thickness * w))
-    rad_y = max(1, int(thickness * h * (w / float(h))))
-    for ch in text.upper():
-        adv, segs = GLYPHS.get(ch, (0.5, []))
-        for (ax, ay), (bx, by) in segs:
-            skew_a = (1.0 - ay) * 0.14 * char_w
-            skew_b = (1.0 - by) * 0.14 * char_w
-            x0 = (cx + ax * char_w + skew_a) * w
-            y0 = (y_top + ay * char_h) * h
-            x1 = (cx + bx * char_w + skew_b) * w
-            y1 = (y_top + by * char_h) * h
-            steps = max(2, int(math.hypot(x1 - x0, y1 - y0) * 1.6))
-            for s in range(steps + 1):
-                t = s / steps
-                px = int(x0 + (x1 - x0) * t)
-                py = int(y0 + (y1 - y0) * t)
-                buf[max(0, py - rad_y):min(h, py + rad_y + 1),
-                    max(0, px - rad_x):min(w, px + rad_x + 1)] = color
-        cx += char_w * (adv + (spacing - 1.0))
-
-
-def _create_plate_bg_image():
-    """Fondo negro satinado con marco fino e impecable tricolor italiana (el texto se modela en 3D con fuente Bahnschrift real!)."""
-    w, h = 1024, 256
-    buf = np.zeros((h, w, 4), dtype=np.float32)
-    buf[:, :] = [0.008, 0.008, 0.010, 1.0]
-    _draw_rect(buf, 0.012, 0.05, 0.988, 0.075, [0.14, 0.14, 0.16, 1.0])
-    _draw_rect(buf, 0.012, 0.925, 0.988, 0.95, [0.14, 0.14, 0.16, 1.0])
-    # Tricolor italiana sutil debajo de REVUELTO (igual que la placa oficial de prensa!)
-    _draw_rect(buf, 0.09, 0.74, 0.27, 0.79, [0.01, 0.45, 0.12, 1.0])
-    _draw_rect(buf, 0.27, 0.74, 0.45, 0.79, [0.90, 0.90, 0.92, 1.0])
-    _draw_rect(buf, 0.45, 0.74, 0.63, 0.79, [0.80, 0.03, 0.03, 1.0])
-    return _make_numpy_image("Tex_Plate_BG_SV", buf)
-
-
-def _create_cluster_screen_image():
-    w, h = 1024, 384
-    buf = np.zeros((h, w, 4), dtype=np.float32)
-    buf[:, :] = [0.008, 0.010, 0.015, 1.0]
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    nx = (xx / w - 0.5) * 2.0
-    ny = (yy / h - 0.5) * 2.0
-    dx = nx * (w / float(h))
-    dy = ny - 0.08
-    r = np.sqrt(dx * dx + dy * dy)
-    ang = np.degrees(np.arctan2(-dy, dx))
-    ring_mask = (r > 0.58) & (r < 0.72) & (ang > -20) & (ang < 200)
-    buf[ring_mask] = [0.14, 0.16, 0.22, 1.0]
-    buf[ring_mask & (ang > 35) & (ang < 195)] = [0.96, 0.97, 1.0, 1.0]
-    buf[ring_mask & (ang >= -20) & (ang <= 35)] = [1.0, 0.06, 0.03, 1.0]
-    for k in range(5):
-        y0 = 0.22 + k * 0.115
-        col = [0.96, 0.07, 0.04, 1.0] if k >= 2 else [0.22, 0.24, 0.30, 1.0]
-        _draw_rect(buf, 0.05, y0, 0.16, y0 + 0.065, col)
-        _draw_rect(buf, 0.84, y0, 0.95, y0 + 0.065, [0.14, 0.76, 0.96, 1.0] if k >= 1 else [0.20, 0.22, 0.28, 1.0])
-    _draw_segment_text(buf, "PILOTA", 0.38, 0.75, 0.032, 0.13, [1.0, 0.08, 0.05, 1.0], thickness=0.0032, spacing=1.20)
-    _draw_segment_text(buf, "9250", 0.41, 0.34, 0.042, 0.24, [1.0, 1.0, 1.0, 1.0], thickness=0.0045, spacing=1.18)
-    _draw_segment_text(buf, "SV", 0.06, 0.07, 0.036, 0.12, [1.0, 0.08, 0.05, 1.0], thickness=0.0035, spacing=1.18)
-    return _make_numpy_image("Tex_Screen_Cluster", buf)
-
-
-def _create_center_screen_image():
-    w, h = 512, 768
-    buf = np.zeros((h, w, 4), dtype=np.float32)
-    buf[:, :] = [0.010, 0.012, 0.018, 1.0]
-    _draw_rect(buf, 0.04, 0.03, 0.96, 0.10, [0.06, 0.065, 0.085, 1.0])
-    _draw_segment_text(buf, "REVUELTO SV", 0.07, 0.046, 0.062, 0.036, [0.96, 0.10, 0.07, 1.0], thickness=0.004, spacing=1.16)
-    _draw_rect(buf, 0.06, 0.14, 0.94, 0.45, [0.035, 0.040, 0.055, 1.0])
-    _draw_rect(buf, 0.12, 0.22, 0.88, 0.25, [0.95, 0.06, 0.04, 1.0])
-    _draw_rect(buf, 0.12, 0.31, 0.74, 0.34, [0.92, 0.94, 0.98, 1.0])
-    _draw_rect(buf, 0.12, 0.38, 0.62, 0.41, [0.15, 0.78, 0.96, 1.0])
-    _draw_rect(buf, 0.06, 0.49, 0.47, 0.73, [0.045, 0.050, 0.068, 1.0])
-    _draw_rect(buf, 0.53, 0.49, 0.94, 0.73, [0.045, 0.050, 0.068, 1.0])
-    _draw_rect(buf, 0.10, 0.64, 0.42, 0.68, [0.95, 0.06, 0.04, 1.0])
-    _draw_rect(buf, 0.57, 0.64, 0.88, 0.68, [0.14, 0.76, 0.96, 1.0])
-    _draw_rect(buf, 0.06, 0.78, 0.94, 0.94, [0.07, 0.015, 0.020, 1.0])
-    _draw_segment_text(buf, "PILOTA", 0.18, 0.82, 0.092, 0.075, [1.0, 0.09, 0.05, 1.0], thickness=0.005, spacing=1.18)
-    return _make_numpy_image("Tex_Screen_Center", buf)
-
-
-def _create_passenger_screen_image():
-    w, h = 768, 256
-    buf = np.zeros((h, w, 4), dtype=np.float32)
-    buf[:, :] = [0.010, 0.012, 0.018, 1.0]
-    _draw_rect(buf, 0.04, 0.14, 0.96, 0.20, [0.85, 0.05, 0.04, 1.0])
-    _draw_segment_text(buf, "1065", 0.08, 0.32, 0.100, 0.42, [0.96, 0.97, 1.0, 1.0], thickness=0.006, spacing=1.18)
-    _draw_segment_text(buf, "SV", 0.66, 0.32, 0.110, 0.44, [0.96, 0.07, 0.04, 1.0], thickness=0.007, spacing=1.18)
-    return _make_numpy_image("Tex_Screen_Passenger", buf)
-
-
-def _create_bull_crest_image():
-    """Escudo heráldico Lamborghini negro/dorado con silueta anatómica agresiva del toro bravo embistiendo."""
-    w, h = 512, 512
-    buf = np.zeros((h, w, 4), dtype=np.float32)
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    u = (xx / w - 0.5) * 2.0
-    v = (yy / h - 0.5) * 2.0   # v = -1 arriba, v = +1 abajo!
-    v_pos = np.maximum(v, 0.0)
-    shield_w = np.where(v < 0.0, 0.74 + 0.06 * (v + 1.0), 0.80 * np.clip(1.0 - (v_pos ** 1.65), 0.0, 1.0))
-    inside = (np.abs(u) < shield_w) & (v > -0.88) & (v < 0.90)
-    border = inside & ((np.abs(u) > shield_w - 0.072) | (v < -0.79) | (v > 0.81))
-    buf[inside] = [0.008, 0.008, 0.010, 1.0]
-    buf[border] = [0.88, 0.70, 0.22, 1.0]
-
-    # Rótulo estilizado superior dorado "LAMBORGHINI" en bloques finos (se lee fino incluso en zoom 4K)
-    _draw_segment_text(buf, "LAMBORGHINI", 0.19, 0.145, 0.050, 0.068, [0.90, 0.72, 0.22, 1.0], thickness=0.0045, spacing=1.10)
-
-    # Silueta anatómica de toro bravo embistiendo hacia la derecha-abajo:
-    # cabeza baja con cuernos afilados hacia arriba-derecha, potente morrillo/giba muscular,
-    # pecho profundo, pata delantera derecha levantada embistiendo, pata delantera izquierda apoyada,
-    # vientre tenso, ancas potentes y patas traseras impulsando!
-    poly = [
-        (-0.46, 0.02),   # Base de la cola / grupa
-        (-0.34, -0.08),  # Lomo trasero
-        (-0.14, -0.14),  # Espalda
-        (0.06, -0.26),   # Morrillo / giba muscular alta!
-        (0.24, -0.22),   # Nuca
-        (0.35, -0.15),   # Frente superior
-        (0.45, -0.29),   # Punta cuerno superior (afilado hacia delante-arriba!)
-        (0.39, -0.13),   # Base cuerno
-        (0.48, -0.20),   # Punta segundo cuerno
-        (0.40, -0.06),   # Testuz
-        (0.47, 0.06),    # Hocico agresivo agachado
-        (0.37, 0.12),    # Mandíbula
-        (0.27, 0.08),    # Papada / cuello inferior
-        (0.32, 0.22),    # Pecho
-        (0.46, 0.34),    # Pata delantera embistiendo (rodilla/pezuña)
-        (0.39, 0.40),    # Pezuña delantera
-        (0.24, 0.28),    # Antebrazo
-        (0.18, 0.48),    # Pata delantera apoyo (pezuña)
-        (0.10, 0.48),
-        (0.10, 0.24),    # Esternón
-        (-0.08, 0.20),   # Vientre tenso
-        (-0.18, 0.34),   # Rodilla trasera derecha
-        (-0.10, 0.50),   # Pezuña trasera derecha
-        (-0.19, 0.52),
-        (-0.29, 0.32),   # Corvejón
-        (-0.36, 0.46),   # Pezuña trasera izquierda atrás
-        (-0.44, 0.44),
-        (-0.38, 0.22),   # Muslo trasero
-        (-0.46, 0.02),
-    ]
-    bull = np.zeros((h, w), dtype=bool)
-    for i in range(len(poly) - 1):
-        x1, y1 = poly[i]
-        x2, y2 = poly[i + 1]
-        cond = ((y1 > v) != (y2 > v)) & (u < (x2 - x1) * (v - y1) / (y2 - y1 + 1e-9) + x1)
-        bull ^= cond
-
-    # Cola látigo fina curvada arriba a la izquierda (clásico detalle heráldico)
-    t_pts = [(-0.45, 0.01), (-0.54, -0.12), (-0.50, -0.27), (-0.38, -0.32)]
-    tail = np.zeros((h, w), dtype=bool)
-    for i in range(len(t_pts) - 1):
-        ax, ay = t_pts[i]
-        bx, by = t_pts[i + 1]
-        dx, dy = bx - ax, by - ay
-        l2 = dx * dx + dy * dy + 1e-9
-        proj = np.clip(((u - ax) * dx + (v - ay) * dy) / l2, 0.0, 1.0)
-        dist = np.hypot(u - (ax + proj * dx), v - (ay + proj * dy))
-        tail |= (dist < 0.024)
-    # Borla fina en la punta de la cola
-    tail |= (np.hypot(u - (-0.36), v - (-0.32)) < 0.036)
-
-    # Sombreado muscular sutil en el toro (más dorado brillante en morrillo y lomo, más bronce abajo!)
-    shade = np.clip(0.84 - 0.24 * v + 0.14 * np.sin(u * 4.5), 0.65, 1.05)
-    mask_bull = (bull | tail) & inside
-    buf[mask_bull, 0] = 0.92 * shade[mask_bull]
-    buf[mask_bull, 1] = 0.72 * shade[mask_bull]
-    buf[mask_bull, 2] = 0.20 * shade[mask_bull]
-    buf[mask_bull, 3] = 1.0
-    return _make_numpy_image("Tex_Bull_Crest", buf)
-
-
-def _create_carbon_twill_textures():
-    """Sarga real 2x2 de fibra de carbono de alta definición (512x512) con contraste anisotrópico nítido."""
-    n = 512
-    yy, xx = np.mgrid[0:n, 0:n]
-    cell = 16  # 8 repeticiones exactas por tile para tramas superfinas en 4K!
-    u = (xx // cell) % 4
-    v = (yy // cell) % 4
-    fu = (xx % cell) / float(cell)
-    fv = (yy % cell) / float(cell)
-    is_warp = ((u + v) % 4) < 2
-
-    warp_arch = np.sin(fu * math.pi) ** 0.60 * (0.85 + 0.15 * np.sin(fv * math.pi))
-    weft_arch = np.sin(fv * math.pi) ** 0.60 * (0.85 + 0.15 * np.sin(fu * math.pi))
-    height = np.clip(np.where(is_warp, warp_arch, weft_arch), 0.0, 1.0)
-
-    # Contraste real entre urdimbre y trama para que el tejido sea 100% reconocible a 4K!
-    albedo_val = np.where(is_warp, 0.014 + 0.030 * height, 0.004 + 0.010 * height)
-    col_buf = np.ones((n, n, 4), dtype=np.float32)
-    col_buf[:, :, 0] = albedo_val * 0.95
-    col_buf[:, :, 1] = albedo_val * 0.98
-    col_buf[:, :, 2] = albedo_val * 1.06
-
-    h_buf = np.ones((n, n, 4), dtype=np.float32)
-    h_buf[:, :, 0] = height
-    h_buf[:, :, 1] = height
-    h_buf[:, :, 2] = height
-
-    img_col = _make_numpy_image("Tex_Carbon_Twill_Color", col_buf)
-    img_h = _make_numpy_image("Tex_Carbon_Twill_Height", h_buf)
-    img_h.colorspace_settings.name = 'Non-Color'
-    return img_col, img_h
-
-
-def _create_qcitura_hex_textures():
-    """Tapicería hexagonal acolchada Q-Citura de Lamborghini (512x512) con costura roja finísima y relieve almohadillado."""
-    n = 512
-    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
-    # 6 columnas x 8 filas de hexágonos estilizados Lamborghini Q-Citura (alargados verticalmente)
-    scale_x = n / 6.0
-    scale_y = n / (6.0 * 1.1547)
-    sx = xx / scale_x
-    sy = yy / scale_y
-    # Rejilla hexagonal dual exacta (distancia exacta al borde de hexágono!)
-    r1 = np.floor(sy)
-    f1x = (sx + 0.5 * (r1 % 2)) % 1.0 - 0.5
-    f1y = (sy % 1.0) - 0.5
-    d_edge = np.maximum(np.abs(f1x), np.abs(f1x) * 0.5 + np.abs(f1y) * 0.8660254)
-    # Distancia normalizada al borde del hexágono (0 en el borde de costura, 1 en el centro abombado!)
-    seam_dist = np.clip((0.50 - d_edge) / 0.50, 0.0, 1.0)
-
-    # Relieve acolchado suave (cúpula almohadillada dentro de cada hexágono!)
-    height = np.clip(seam_dist ** 0.42, 0.0, 1.0)
-
-    # Hilo rojo finísimo discontinuo (pespunte real!) exactamente en la línea de costura!
-    dash = (np.sin((xx + yy) * 0.85) > -0.15)
-    is_stitch = (seam_dist < 0.055) & dash
-
-    col_buf = np.ones((n, n, 4), dtype=np.float32)
-    # Alcantara antracita-negro profundo con sutil sombreado en los pliegues
-    base = 0.006 + 0.006 * height
-    col_buf[:, :, 0] = np.where(is_stitch, 0.34, base * 0.96)
-    col_buf[:, :, 1] = np.where(is_stitch, 0.010, base * 0.98)
-    col_buf[:, :, 2] = np.where(is_stitch, 0.008, base * 1.04)
-
-    h_buf = np.ones((n, n, 4), dtype=np.float32)
-    h_buf[:, :, 0] = height
-    h_buf[:, :, 1] = height
-    h_buf[:, :, 2] = height
-
-    ic = _make_numpy_image("Tex_QCitura_Hex_Color", col_buf)
-    ih = _make_numpy_image("Tex_QCitura_Hex_Height", h_buf)
-    ih.colorspace_settings.name = 'Non-Color'
-    return ic, ih
-
-
-def _create_hex_grille_texture():
-    n = 256
-    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
-    sx = xx / 24.0
-    sy = yy / (24.0 * 0.8660254)
-    row = np.floor(sy)
-    fx = (sx + 0.5 * (row % 2)) % 1.0 - 0.5
-    fy = (sy % 1.0) - 0.5
-    d_hex = np.maximum(np.abs(fx), np.abs(fx) * 0.5 + np.abs(fy) * 0.866)
-    wall = (d_hex > 0.36).astype(np.float32)
-    buf = np.ones((n, n, 4), dtype=np.float32)
-    val = 0.002 + 0.028 * wall
-    buf[:, :, 0] = val
-    buf[:, :, 1] = val
-    buf[:, :, 2] = val * 1.06
-    hbuf = np.ones((n, n, 4), dtype=np.float32)
-    hbuf[:, :, 0] = wall
-    hbuf[:, :, 1] = wall
-    hbuf[:, :, 2] = wall
-    ic = _make_numpy_image("Tex_HexGrille_Col", buf)
-    ih = _make_numpy_image("Tex_HexGrille_H", hbuf)
-    ih.colorspace_settings.name = 'Non-Color'
-    return ic, ih
+    nm = nt.nodes.new("ShaderNodeNormalMap")
+    nm.space = 'TANGENT'
+    nm.inputs["Strength"].default_value = strength
+    nt.links.new(ti.outputs["Color"], nm.inputs["Color"])
+    nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+    return mp
 
 
 def create_all_materials():
     mats = {}
-    img_carbon_col, img_carbon_h = _create_carbon_twill_textures()
-    img_qcit_col, img_qcit_h = _create_qcitura_hex_textures()
-    img_hex_col, img_hex_h = _create_hex_grille_texture()
-    img_plate_bg = _create_plate_bg_image()
-    img_cluster = _create_cluster_screen_image()
-    img_center = _create_center_screen_image()
-    img_pass = _create_passenger_screen_image()
-    img_crest = _create_bull_crest_image()
 
-    # =========================================================================
-    # 1. NEGRO OBSIDIANA METÁLICO CON FLAKES REALES Y CLEARCOAT LÍQUIDO (TODA LA CARROCERÍA!)
-    # =========================================================================
-    mat, nt, bsdf, _ = _new_mat("Paint_Obsidian_Black")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    lw = nt.nodes.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.24
+    # Generar todas las texturas PNG 8-bit y mapas de normales RGB tangent-space!
+    img_flake_nrm = _gen_paint_microflake_normal(512, seed=42)
+    img_carbon_col, img_carbon_nrm = _gen_carbon_2x2_textures(512)
+    img_hex_col, img_hex_nrm = _gen_hex_grille_textures(512)
+    img_brake_col, img_brake_nrm = _gen_brake_ccmr_textures(1024)
+    img_qcit_col, img_qcit_nrm = _gen_qcitura_hex_textures(512)
+    img_tire_col, img_tire_nrm = _gen_tire_sidewall_textures(1024)
+    img_plate_sv = _gen_plate_sv_texture()
+    img_bull_crest = _gen_bull_crest_texture(512)
+    img_cluster, img_center, img_pass = _gen_cockpit_screens()
 
-    # Micro-flakes metálicos reales bajo la laca (Voronoi ultra-fino para centelleo metálico en 4K!)
-    vor_f = nt.nodes.new("ShaderNodeTexVoronoi")
-    vor_f.feature = 'F1'
-    vor_f.inputs["Scale"].default_value = 4200.0
-    vor_f.inputs["Randomness"].default_value = 1.0
-    nt.links.new(tc.outputs["Object"], vor_f.inputs["Vector"])
+    img_leather_nrm = _save_and_load_png("Tex_Leather_NRM", height_to_normal_pil(_tileable_fbm(512, 4, 24, seed=19), strength=2.0), non_color=True)
+    img_rubber_nrm = _save_and_load_png("Tex_Rubber_NRM", height_to_normal_pil(_tileable_fbm(512, 3, 28, seed=37), strength=1.5), non_color=True)
+    img_crinkle_nrm = _save_and_load_png("Tex_Crinkle_NRM", height_to_normal_pil(_tileable_fbm(512, 4, 48, seed=31), strength=3.4), non_color=True)
+    img_gold_nrm = _save_and_load_png("Tex_GoldFoil_NRM", height_to_normal_pil(_tileable_fbm(512, 4, 14, seed=23), strength=3.2), non_color=True)
 
-    # Destello sutil de flake metálico en color base (muy oscuro, sofisticado, jamás gris plano!)
-    mr_flk = nt.nodes.new("ShaderNodeMapRange")
-    mr_flk.inputs["From Min"].default_value = 0.0
-    mr_flk.inputs["From Max"].default_value = 0.35
-    mr_flk.inputs["To Min"].default_value = 1.0
-    mr_flk.inputs["To Max"].default_value = 0.0
-    mr_flk.clamp = True
-    nt.links.new(vor_f.outputs["Distance"], mr_flk.inputs["Value"])
+    img_lambo_caliper = _gen_lamborghini_script_texture("Tex_Caliper_Lamborghini", bg_rgb=(172, 16, 14), fg_rgb=(244, 245, 248))
+    img_lambo_dark = _gen_lamborghini_script_texture("Tex_Dark_Lamborghini", bg_rgb=(16, 17, 20), fg_rgb=(228, 232, 238))
 
-    mix_col = nt.nodes.new("ShaderNodeMix")
-    mix_col.data_type = 'RGBA'
-    mix_col.inputs["A"].default_value = (0.0014, 0.0016, 0.0022, 1.0)   # Negro obsidiana azabache profundo
-    mix_col.inputs["B"].default_value = (0.0072, 0.0078, 0.0105, 1.0)   # Transición grafito obsidiana rasante
-    nt.links.new(lw.outputs["Facing"], mix_col.inputs["Factor"])
-
-    # Mezclar centelleo micro-metálico de los flakes
-    mix_flk = nt.nodes.new("ShaderNodeMix")
-    mix_flk.data_type = 'RGBA'
-    mix_flk.inputs["B"].default_value = (0.022, 0.024, 0.032, 1.0)
-    mul_flk = nt.nodes.new("ShaderNodeMath")
-    mul_flk.operation = 'MULTIPLY'
-    mul_flk.inputs[1].default_value = 0.25
-    nt.links.new(mr_flk.outputs["Result"], mul_flk.inputs[0])
-    nt.links.new(mul_flk.outputs["Value"], mix_flk.inputs["Factor"])
-    nt.links.new(mix_col.outputs["Result"], mix_flk.inputs["A"])
-    nt.links.new(mix_flk.outputs["Result"], bsdf.inputs["Base Color"])
-
-    bsdf.inputs["Metallic"].default_value = 0.22
-    bsdf.inputs["Specular IOR Level"].default_value = 0.52
-
-    # Rugosidad base controlada de capa metálica (bajo la laca lisa)
-    mr_r = nt.nodes.new("ShaderNodeMapRange")
-    mr_r.inputs["To Min"].default_value = 0.16
-    mr_r.inputs["To Max"].default_value = 0.25
-    nt.links.new(vor_f.outputs["Distance"], mr_r.inputs["Value"])
-    nt.links.new(mr_r.outputs["Result"], bsdf.inputs["Roughness"])
-
-    # Normal sutil de micro-flakes en la base metálica (se percibe el brillo metálico bajo el clearcoat!)
-    bump_flk = nt.nodes.new("ShaderNodeBump")
-    bump_flk.inputs["Strength"].default_value = 0.045
-    bump_flk.inputs["Distance"].default_value = 0.0002
-    nt.links.new(vor_f.outputs["Color"], bump_flk.inputs["Height"])
-    nt.links.new(bump_flk.outputs["Normal"], bsdf.inputs["Normal"])
-
-    # Clearcoat automotriz profundo y liso (revela la escultura sin quemar a blanco!)
-    bsdf.inputs["Coat Weight"].default_value = 1.0
-    bsdf.inputs["Coat Roughness"].default_value = 0.028
-    bsdf.inputs["Coat IOR"].default_value = 1.50
-
-    noise_op = nt.nodes.new("ShaderNodeTexNoise")
-    noise_op.inputs["Scale"].default_value = 480.0
-    noise_op.inputs["Detail"].default_value = 2.0
-    nt.links.new(tc.outputs["Object"], noise_op.inputs["Vector"])
-    bump_op = nt.nodes.new("ShaderNodeBump")
-    bump_op.inputs["Strength"].default_value = 0.004
-    bump_op.inputs["Distance"].default_value = 0.0003
-    nt.links.new(noise_op.outputs["Fac"], bump_op.inputs["Height"])
-    nt.links.new(bump_op.outputs["Normal"], bsdf.inputs["Coat Normal"])
+    # 1. PINTURA EXTERIOR NEGRO OBSIDIANA METALIZADO (base dielectrica oscura + micro-flake sutil + Clearcoat!)
+    #    PROHIBIDO metallic 0.52; usamos metallic=0.14 + clearcoat 1.0 + normal RGB microflake!
+    mat, nt, b, _ = _new_mat("Paint_Obsidian_Black")
+    b.inputs["Base Color"].default_value = (0.0032, 0.0038, 0.0055, 1.0)
+    b.inputs["Metallic"].default_value = 0.14
+    b.inputs["Roughness"].default_value = 0.11
+    b.inputs["Specular IOR Level"].default_value = 0.52
+    b.inputs["Coat Weight"].default_value = 1.0
+    b.inputs["Coat Roughness"].default_value = 0.018
+    b.inputs["Coat IOR"].default_value = 1.54
+    _attach_normal_map(nt, b, img_flake_nrm, scale=26.0, strength=0.10)
     mats["paint_black"] = mat
 
-    # 2. ROSSO SV RACING RED METALLIC (Rojo competición sobrio y profundo)
-    mat, nt, bsdf, _ = _new_mat("Paint_Rosso_SV")
-    lw = nt.nodes.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.35
-    mix_red = nt.nodes.new("ShaderNodeMix")
-    mix_red.data_type = 'RGBA'
-    mix_red.inputs["A"].default_value = (0.34, 0.006, 0.005, 1.0)
-    mix_red.inputs["B"].default_value = (0.08, 0.002, 0.002, 1.0)
-    nt.links.new(lw.outputs["Facing"], mix_red.inputs["Factor"])
-    nt.links.new(mix_red.outputs["Result"], bsdf.inputs["Base Color"])
-    bsdf.inputs["Metallic"].default_value = 0.38
-    bsdf.inputs["Roughness"].default_value = 0.18
-    bsdf.inputs["Specular IOR Level"].default_value = 0.54
-    bsdf.inputs["Coat Weight"].default_value = 1.0
-    bsdf.inputs["Coat Roughness"].default_value = 0.020
-    bsdf.inputs["Coat IOR"].default_value = 1.54
+    # 2. ROSSO SV RACING METALLIC (filetes autenticos SV y detalles aero)
+    mat, nt, b, _ = _new_mat("Paint_Rosso_SV")
+    b.inputs["Base Color"].default_value = (0.50, 0.014, 0.011, 1.0)
+    b.inputs["Metallic"].default_value = 0.22
+    b.inputs["Roughness"].default_value = 0.16
+    b.inputs["Specular IOR Level"].default_value = 0.58
+    b.inputs["Coat Weight"].default_value = 1.0
+    b.inputs["Coat Roughness"].default_value = 0.020
+    b.inputs["Coat IOR"].default_value = 1.54
     mats["paint_red"] = mat
 
-    # 3. FIBRA DE CARBONO 2x2 TWILL REAL (Glossy, Satin e Interior — trama visible y nítida!)
-    def _build_carbon(mat_name, tile_scale, base_rough, coat_weight, coat_rough, tint_gain=1.0, bump_str=0.055):
-        m, nt, b, _ = _new_mat(mat_name)
-        tc = nt.nodes.new("ShaderNodeTexCoord")
-        mp = nt.nodes.new("ShaderNodeMapping")
-        mp.inputs["Scale"].default_value = (tile_scale, tile_scale, tile_scale)
-        mp.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(15.0))
-        nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
-
-        tcol = nt.nodes.new("ShaderNodeTexImage")
-        tcol.image = img_carbon_col
-        nt.links.new(mp.outputs["Vector"], tcol.inputs["Vector"])
-
-        th = nt.nodes.new("ShaderNodeTexImage")
-        th.image = img_carbon_h
-        nt.links.new(mp.outputs["Vector"], th.inputs["Vector"])
-
-        hsv = nt.nodes.new("ShaderNodeHueSaturation")
-        hsv.inputs["Value"].default_value = tint_gain
-        nt.links.new(tcol.outputs["Color"], hsv.inputs["Color"])
-        nt.links.new(hsv.outputs["Color"], b.inputs["Base Color"])
-
-        mr = nt.nodes.new("ShaderNodeMapRange")
-        mr.inputs["To Min"].default_value = base_rough + 0.16
-        mr.inputs["To Max"].default_value = base_rough
-        nt.links.new(th.outputs["Color"], mr.inputs["Value"])
-        nt.links.new(mr.outputs["Result"], b.inputs["Roughness"])
-
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = bump_str
-        bump.inputs["Distance"].default_value = 0.0006
-        nt.links.new(th.outputs["Color"], bump.inputs["Height"])
-        nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
-
-        b.inputs["Metallic"].default_value = 0.16
-        b.inputs["Specular IOR Level"].default_value = 0.54
-        b.inputs["Coat Weight"].default_value = coat_weight
-        b.inputs["Coat Roughness"].default_value = coat_rough
-        b.inputs["Coat IOR"].default_value = 1.52
+    # 3. FIBRA DE CARBONO TEJIDA 2x2 REAL (Glossy, Satin, Interior)
+    def _build_carbon(cname, scale, rough, coat_w, coat_r, nrm_str):
+        m, nt_c, bc, _ = _new_mat(cname)
+        mp = _attach_normal_map(nt_c, bc, img_carbon_nrm, scale=scale, strength=nrm_str, rot_deg=15.0)
+        tc = nt_c.nodes.new("ShaderNodeTexImage")
+        tc.image = img_carbon_col
+        nt_c.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
+        nt_c.links.new(tc.outputs["Color"], bc.inputs["Base Color"])
+        bc.inputs["Metallic"].default_value = 0.15
+        bc.inputs["Roughness"].default_value = rough
+        bc.inputs["Specular IOR Level"].default_value = 0.55
+        bc.inputs["Coat Weight"].default_value = coat_w
+        bc.inputs["Coat Roughness"].default_value = coat_r
+        bc.inputs["Coat IOR"].default_value = 1.52
         return m
 
-    mats["carbon_gloss"] = _build_carbon("Carbon_Fiber_Glossy", tile_scale=18.0, base_rough=0.17, coat_weight=1.0, coat_rough=0.022, tint_gain=1.05, bump_str=0.05)
-    mats["carbon_satin"] = _build_carbon("Carbon_Fiber_Satin", tile_scale=20.0, base_rough=0.34, coat_weight=0.25, coat_rough=0.18, tint_gain=0.95, bump_str=0.09)
-    mats["carbon_interior"] = _build_carbon("Carbon_Fiber_Interior", tile_scale=22.0, base_rough=0.26, coat_weight=0.48, coat_rough=0.12, tint_gain=1.18, bump_str=0.08)
+    mats["carbon_gloss"] = _build_carbon("Carbon_Fiber_Glossy", scale=14.0, rough=0.22, coat_w=1.0, coat_r=0.024, nrm_str=0.28)
+    mats["carbon_satin"] = _build_carbon("Carbon_Fiber_Satin", scale=16.0, rough=0.38, coat_w=0.28, coat_r=0.18, nrm_str=0.36)
+    mats["carbon_interior"] = _build_carbon("Carbon_Fiber_Interior", scale=18.0, rough=0.30, coat_w=0.52, coat_r=0.10, nrm_str=0.32)
 
-    # 4. REJILLA HEXAGONAL HONEYCOMB
-    mat, nt, bsdf, _ = _new_mat("Grille_Hex_Honeycomb")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    mp = nt.nodes.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (14.0, 14.0, 14.0)
-    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
-    tc_img = nt.nodes.new("ShaderNodeTexImage")
-    tc_img.image = img_hex_col
-    nt.links.new(mp.outputs["Vector"], tc_img.inputs["Vector"])
-    th_img = nt.nodes.new("ShaderNodeTexImage")
-    th_img.image = img_hex_h
-    nt.links.new(mp.outputs["Vector"], th_img.inputs["Vector"])
-    nt.links.new(tc_img.outputs["Color"], bsdf.inputs["Base Color"])
-    bsdf.inputs["Metallic"].default_value = 0.65
-    bsdf.inputs["Roughness"].default_value = 0.36
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.55
-    bump.inputs["Distance"].default_value = 0.005
-    nt.links.new(th_img.outputs["Color"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    # 4. REJILLA HEXAGONAL DE PANAL
+    mat, nt, b, _ = _new_mat("Hex_Grille_Mesh")
+    mp = _attach_normal_map(nt, b, img_hex_nrm, scale=14.0, strength=0.65)
+    tc = nt.nodes.new("ShaderNodeTexImage")
+    tc.image = img_hex_col
+    nt.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
+    nt.links.new(tc.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Metallic"].default_value = 0.35
+    b.inputs["Roughness"].default_value = 0.42
     mats["hex_grille"] = mat
 
-    # 5. CRISTALES AUTOMOTRICES TEMPLADOS REALISTAS (sin reflexión interna blanca en caras traseras!)
-    def _build_auto_glass(mat_name, tint=(0.03, 0.04, 0.05), opacity=0.45, rough=0.012, gloss_max=0.58):
-        m, nt, _, _ = _new_mat(mat_name)
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial")
-        transp = nt.nodes.new("ShaderNodeBsdfTransparent")
-        transp.inputs["Color"].default_value = (
-            1.0 - opacity * (1.0 - tint[0]),
-            1.0 - opacity * (1.0 - tint[1]),
-            1.0 - opacity * (1.0 - tint[2]),
-            1.0,
-        )
-        glossy = nt.nodes.new("ShaderNodeBsdfGlossy")
-        glossy.inputs["Color"].default_value = (0.90, 0.94, 0.98, 1.0)
-        glossy.inputs["Roughness"].default_value = rough
-        fres = nt.nodes.new("ShaderNodeFresnel")
-        fres.inputs["IOR"].default_value = 1.50
-        mul = nt.nodes.new("ShaderNodeMath")
-        mul.operation = 'MULTIPLY'
-        mul.inputs[1].default_value = gloss_max
-        mix = nt.nodes.new("ShaderNodeMixShader")
-        nt.links.new(fres.outputs["Fac"], mul.inputs[0])
-        nt.links.new(mul.outputs["Value"], mix.inputs["Fac"])
-        nt.links.new(transp.outputs["BSDF"], mix.inputs[1])
-        nt.links.new(glossy.outputs["BSDF"], mix.inputs[2])
-        # Evitar doble reflexión interna brillante en la cara trasera del solidify
-        geom = nt.nodes.new("ShaderNodeNewGeometry")
-        mix_bf = nt.nodes.new("ShaderNodeMixShader")
-        nt.links.new(geom.outputs["Backfacing"], mix_bf.inputs["Fac"])
-        nt.links.new(mix.outputs["Shader"], mix_bf.inputs[1])
-        nt.links.new(transp.outputs["BSDF"], mix_bf.inputs[2])
-        nt.links.new(mix_bf.outputs["Shader"], out.inputs["Surface"])
+    # 5. CRISTALES AUTOMOTRICES TEMPLADOS (Principled BSDF con Transmission + Alpha limpio para Cycles Y glTF!)
+    def _build_glass(gname, tint, alpha, rough, coat_w):
+        m, nt_g, bg, _ = _new_mat(gname)
+        bg.inputs["Base Color"].default_value = (*tint, 1.0)
+        bg.inputs["Metallic"].default_value = 0.04
+        bg.inputs["Roughness"].default_value = rough
+        bg.inputs["IOR"].default_value = 1.52
+        bg.inputs["Alpha"].default_value = alpha
+        bg.inputs["Specular IOR Level"].default_value = 0.85
+        bg.inputs["Coat Weight"].default_value = coat_w
+        bg.inputs["Coat Roughness"].default_value = 0.012
         return m
 
-    mats["glass_windshield"] = _build_auto_glass("Glass_Windshield", tint=(0.025, 0.035, 0.045), opacity=0.46, rough=0.010, gloss_max=0.35)
-    mats["glass_side"] = _build_auto_glass("Glass_Side_Window", tint=(0.014, 0.018, 0.024), opacity=0.60, rough=0.010, gloss_max=0.09)
-    mats["glass_headlight"] = _build_auto_glass("Glass_Headlight_Lens", tint=(0.90, 0.94, 0.98), opacity=0.04, rough=0.008, gloss_max=0.36)
+    mats["glass_windshield"] = _build_glass("Glass_Windshield", (0.035, 0.050, 0.068), alpha=0.34, rough=0.018, coat_w=1.0)
+    mats["glass_side"] = _build_glass("Glass_Side_Window", (0.025, 0.034, 0.048), alpha=0.40, rough=0.018, coat_w=1.0)
+    mats["glass_headlight"] = _build_glass("Glass_Headlight_Lens", (0.85, 0.92, 1.00), alpha=0.14, rough=0.012, coat_w=1.0)
+    mats["glass_bulkhead"] = _build_glass("Glass_Bulkhead_Dark", (0.020, 0.026, 0.036), alpha=0.28, rough=0.022, coat_w=0.85)
 
-    # Cristal ahumado del mamparo trasero (deja ver limpiamente el interior desde el V12 sin brillo blanco!)
-    m_bk, nt_bk, b_bk, _ = _new_mat("Glass_Bulkhead_Dark")
-    b_bk.inputs["Base Color"].default_value = (0.008, 0.009, 0.012, 1.0)
-    b_bk.inputs["Roughness"].default_value = 0.04
-    b_bk.inputs["Specular IOR Level"].default_value = 0.06
-    b_bk.inputs["Alpha"].default_value = 0.32
-    mats["glass_bulkhead"] = m_bk
+    # Optica de proyector Matrix
+    mat, nt, b, _ = _new_mat("Glass_Projector_Optic")
+    b.inputs["Base Color"].default_value = (0.88, 0.94, 1.0, 1.0)
+    b.inputs["Roughness"].default_value = 0.04
+    b.inputs["Emission Color"].default_value = (0.90, 0.95, 1.0, 1.0)
+    b.inputs["Emission Strength"].default_value = 5.0
+    mats["projector_optic"] = mat
 
-    # Lente interna oscura de proyector óptico (vidrio óptico ahumado azulado)
-    m_pr, nt_pr, b_pr, _ = _new_mat("Glass_Projector_Optic")
-    b_pr.inputs["Base Color"].default_value = (0.04, 0.06, 0.09, 1.0)
-    b_pr.inputs["Metallic"].default_value = 0.15
-    b_pr.inputs["Roughness"].default_value = 0.05
-    b_pr.inputs["Coat Weight"].default_value = 1.0
-    b_pr.inputs["Emission Color"].default_value = (0.85, 0.92, 1.0, 1.0)
-    b_pr.inputs["Emission Strength"].default_value = 6.5
-    mats["projector_optic"] = m_pr
-
-    # 6. ELEMENTOS LED EMISIVOS (calibrados para nitidez óptica, jamás bloques saturados)
-    def _build_led(mat_name, color, strength, rough=0.14):
-        m, nt, b, _ = _new_mat(mat_name)
-        b.inputs["Base Color"].default_value = (*color, 1.0)
-        b.inputs["Roughness"].default_value = rough
-        b.inputs["Coat Weight"].default_value = 0.8
-        b.inputs["Emission Color"].default_value = (*color, 1.0)
-        b.inputs["Emission Strength"].default_value = strength
+    # 6. LEDS EMISIVOS
+    def _build_led(lname, col_rgb, strength):
+        m, _, bl, _ = _new_mat(lname)
+        bl.inputs["Base Color"].default_value = (*col_rgb, 1.0)
+        bl.inputs["Roughness"].default_value = 0.12
+        bl.inputs["Emission Color"].default_value = (*col_rgb, 1.0)
+        bl.inputs["Emission Strength"].default_value = strength
         return m
 
-    mats["led_drl"] = _build_led("LED_DRL_White", (0.94, 0.97, 1.0), 14.0)
-    mats["led_projector"] = _build_led("LED_Projector_Matrix", (0.90, 0.95, 1.0), 16.0)
-    mats["led_tail"] = _build_led("LED_Taillight_Red", (1.0, 0.032, 0.010), 18.0)
-    mats["led_turn"] = _build_led("LED_Mirror_Indicator", (1.0, 0.45, 0.04), 3.0)
-    mats["reflector_red"] = _build_led("Rear_Reflector_Red", (0.52, 0.009, 0.007), 0.22)
+    mats["led_drl"] = _build_led("LED_DRL_White", (0.95, 0.98, 1.0), 8.5)
+    mats["led_projector"] = _build_led("LED_Projector_Matrix", (0.90, 0.96, 1.0), 10.0)
+    mats["led_tail"] = _build_led("LED_Taillight_Red", (1.0, 0.001, 0.001), 2.0)
+    mats["led_turn"] = _build_led("LED_Mirror_Indicator", (1.0, 0.45, 0.04), 4.0)
+    mats["reflector_red"] = _build_led("Rear_Reflector_Red", (0.55, 0.012, 0.010), 0.35)
 
-    # 7. LLANTAS FORJADAS MONOLOCKER, NEUMÁTICOS BRIDGESTONE Y FRENOS CCM-R PLUS
-    mat, nt, bsdf, _ = _new_mat("Wheel_Forged_Black")
-    bsdf.inputs["Base Color"].default_value = (0.016, 0.017, 0.020, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.90
-    bsdf.inputs["Roughness"].default_value = 0.22
-    bsdf.inputs["Coat Weight"].default_value = 0.45
-    bsdf.inputs["Coat Roughness"].default_value = 0.07
+    # 7. LLANTAS DROMOS, FRENOS CCM-R PLUS Y NEUMATICOS BRIDGESTONE POTENZA RACE R
+    mat, nt, b, _ = _new_mat("Wheel_Forged_GlossBlack")
+    b.inputs["Base Color"].default_value = (0.016, 0.017, 0.021, 1.0)
+    b.inputs["Metallic"].default_value = 0.78
+    b.inputs["Roughness"].default_value = 0.16
+    b.inputs["Coat Weight"].default_value = 0.90
+    b.inputs["Coat Roughness"].default_value = 0.035
     mats["wheel_forged"] = mat
 
-    mat, nt, bsdf, _ = _new_mat("Wheel_Machined_Accent")
-    bsdf.inputs["Base Color"].default_value = (0.26, 0.22, 0.17, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.96
-    bsdf.inputs["Roughness"].default_value = 0.18
+    mat, nt, b, _ = _new_mat("Wheel_Machined_Accent")
+    b.inputs["Base Color"].default_value = (0.72, 0.74, 0.78, 1.0)
+    b.inputs["Metallic"].default_value = 0.95
+    b.inputs["Roughness"].default_value = 0.18
     mats["wheel_accent"] = mat
 
-    mat, nt, bsdf, _ = _new_mat("Metal_Red_Anodized")
-    bsdf.inputs["Base Color"].default_value = (0.50, 0.011, 0.009, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.86
-    bsdf.inputs["Roughness"].default_value = 0.19
-    bsdf.inputs["Coat Weight"].default_value = 0.35
+    mat, nt, b, _ = _new_mat("Metal_Red_Anodized")
+    b.inputs["Base Color"].default_value = (0.58, 0.020, 0.016, 1.0)
+    b.inputs["Metallic"].default_value = 0.84
+    b.inputs["Roughness"].default_value = 0.22
+    b.inputs["Coat Weight"].default_value = 0.70
     mats["red_anodized"] = mat
 
-    mat, nt, bsdf, _ = _new_mat("Caliper_Rosso_Red")
-    bsdf.inputs["Base Color"].default_value = (0.54, 0.008, 0.006, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.22
-    bsdf.inputs["Roughness"].default_value = 0.17
-    bsdf.inputs["Coat Weight"].default_value = 1.0
-    bsdf.inputs["Coat Roughness"].default_value = 0.032
+    mat, nt, b, _ = _new_mat("Caliper_Rosso_Red")
+    b.inputs["Base Color"].default_value = (0.52, 0.014, 0.012, 1.0)
+    b.inputs["Metallic"].default_value = 0.15
+    b.inputs["Roughness"].default_value = 0.18
+    b.inputs["Coat Weight"].default_value = 1.0
+    b.inputs["Coat Roughness"].default_value = 0.025
     mats["caliper_red"] = mat
 
-    # Discos CCM-R Plus carbocerámicos REALISTAS (micro-grano fino de SiC + anillos concéntricos de frenada!)
-    mat, nt, bsdf, _ = _new_mat("Brake_Disc_Ceramic")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    # Micro-grano carburo de silicio muy fino (escala 480, cero polígonos grandes!)
-    vor = nt.nodes.new("ShaderNodeTexVoronoi")
-    vor.inputs["Scale"].default_value = 480.0
-    nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
-    # Surcos radiales concéntricos de pastilla alrededor del eje X de la rueda!
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.wave_type = 'RINGS'
-    wave.rings_direction = 'X'
-    wave.inputs["Scale"].default_value = 65.0
-    wave.inputs["Distortion"].default_value = 1.2
-    wave.inputs["Detail"].default_value = 4.0
-    nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
-
-    mix_tex = nt.nodes.new("ShaderNodeMix")
-    mix_tex.data_type = 'FLOAT'
-    mix_tex.inputs["Factor"].default_value = 0.45
-    nt.links.new(vor.outputs["Distance"], mix_tex.inputs["A"])
-    nt.links.new(wave.outputs["Fac"], mix_tex.inputs["B"])
-
-    mix_c = nt.nodes.new("ShaderNodeMix")
-    mix_c.data_type = 'RGBA'
-    mix_c.inputs["A"].default_value = (0.045, 0.048, 0.054, 1.0)
-    mix_c.inputs["B"].default_value = (0.125, 0.130, 0.142, 1.0)
-    nt.links.new(mix_tex.outputs["Result"], mix_c.inputs["Factor"])
-    nt.links.new(mix_c.outputs["Result"], bsdf.inputs["Base Color"])
-
-    bsdf.inputs["Metallic"].default_value = 0.72
-    bsdf.inputs["Roughness"].default_value = 0.30
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.055
-    bump.inputs["Distance"].default_value = 0.0005
-    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    mat, nt, b, _ = _new_mat("Brake_Disc_Ceramic")
+    mp = _attach_normal_map(nt, b, img_brake_nrm, scale=1.0, strength=0.55)
+    tc = nt.nodes.new("ShaderNodeTexImage")
+    tc.image = img_brake_col
+    nt.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
+    nt.links.new(tc.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Metallic"].default_value = 0.68
+    b.inputs["Roughness"].default_value = 0.32
     mats["brake_ceramic"] = mat
 
-    # Caucho negro profundo de competición Bridgestone
-    mat, nt, bsdf, _ = _new_mat("Rubber_Tire")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    noi = nt.nodes.new("ShaderNodeTexNoise")
-    noi.inputs["Scale"].default_value = 560.0
-    noi.inputs["Detail"].default_value = 6.0
-    nt.links.new(tc.outputs["Object"], noi.inputs["Vector"])
-    bsdf.inputs["Base Color"].default_value = (0.006, 0.006, 0.007, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.62
-    bsdf.inputs["Specular IOR Level"].default_value = 0.18
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.05
-    bump.inputs["Distance"].default_value = 0.001
-    nt.links.new(noi.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    mat, nt, b, _ = _new_mat("Rubber_Tire")
+    b.inputs["Base Color"].default_value = (0.0085, 0.0090, 0.0105, 1.0)
+    b.inputs["Roughness"].default_value = 0.68
+    b.inputs["Specular IOR Level"].default_value = 0.18
+    _attach_normal_map(nt, b, img_rubber_nrm, scale=18.0, strength=0.18)
     mats["rubber_tire"] = mat
 
-    # Lettering moldeado en caucho satinado ligeramente más claro sobre el flanco del neumático!
-    mat, nt, bsdf, _ = _new_mat("Rubber_Tire_Lettering")
-    bsdf.inputs["Base Color"].default_value = (0.032, 0.033, 0.036, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.42
-    bsdf.inputs["Specular IOR Level"].default_value = 0.36
+    # Flanco decal Bridgestone Potenza Race R (1 sola malla por rueda, 0 FONT!)
+    mat, nt, b, _ = _new_mat("Tire_Sidewall_Lettering")
+    mp = _attach_normal_map(nt, b, img_tire_nrm, scale=1.0, strength=0.45)
+    tc = nt.nodes.new("ShaderNodeTexImage")
+    tc.image = img_tire_col
+    tc.extension = 'CLIP'
+    nt.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
+    nt.links.new(tc.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Roughness"].default_value = 0.66
+    b.inputs["Specular IOR Level"].default_value = 0.18
     mats["tire_lettering"] = mat
 
-    mat, nt, bsdf, _ = _new_mat("Rubber_Trim_Seal")
-    bsdf.inputs["Base Color"].default_value = (0.005, 0.005, 0.006, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.48
-    bsdf.inputs["Specular IOR Level"].default_value = 0.22
+    mat, nt, b, _ = _new_mat("Rubber_Weatherseal")
+    b.inputs["Base Color"].default_value = (0.008, 0.008, 0.010, 1.0)
+    b.inputs["Roughness"].default_value = 0.72
+    b.inputs["Specular IOR Level"].default_value = 0.18
     mats["rubber_trim"] = mat
 
-    # 8. METALES MECÁNICOS, MOTOR V12 Y ESCAPES HEXAGONALES
-    mat, nt, bsdf, _ = _new_mat("Metal_Aluminum_Machined")
-    bsdf.inputs["Base Color"].default_value = (0.58, 0.60, 0.64, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.96
-    bsdf.inputs["Roughness"].default_value = 0.24
-    mats["aluminum"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Metal_Brushed_Steel")
-    bsdf.inputs["Base Color"].default_value = (0.42, 0.44, 0.47, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.95
-    bsdf.inputs["Roughness"].default_value = 0.28
-    mats["brushed_steel"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Metal_Titanium_Exhaust")
-    bsdf.inputs["Base Color"].default_value = (0.20, 0.17, 0.14, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.94
-    bsdf.inputs["Roughness"].default_value = 0.25
-    mats["titanium_exhaust"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Metal_Exhaust_Inner")
-    bsdf.inputs["Base Color"].default_value = (0.008, 0.008, 0.009, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.40
-    bsdf.inputs["Roughness"].default_value = 0.78
-    mats["exhaust_inner"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Metal_Gold_Heatshield")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    noi = nt.nodes.new("ShaderNodeTexNoise")
-    noi.inputs["Scale"].default_value = 280.0
-    noi.inputs["Detail"].default_value = 6.0
-    nt.links.new(tc.outputs["Object"], noi.inputs["Vector"])
-    bsdf.inputs["Base Color"].default_value = (0.64, 0.49, 0.19, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.93
-    bsdf.inputs["Roughness"].default_value = 0.30
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.18
-    bump.inputs["Distance"].default_value = 0.002
-    nt.links.new(noi.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    mats["gold_heatshield"] = mat
-
-    # Pintura fundición negra rugosa (crinkle coat) realista del pleno V12!
-    mat, nt, bsdf, _ = _new_mat("Engine_Crinkle_Black")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    noi = nt.nodes.new("ShaderNodeTexNoise")
-    noi.inputs["Scale"].default_value = 680.0
-    noi.inputs["Detail"].default_value = 10.0
-    nt.links.new(tc.outputs["Object"], noi.inputs["Vector"])
-    bsdf.inputs["Base Color"].default_value = (0.008, 0.0085, 0.010, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.25
-    bsdf.inputs["Roughness"].default_value = 0.56
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.32
-    bump.inputs["Distance"].default_value = 0.0012
-    nt.links.new(noi.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    mats["engine_black"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Hybrid_Orange_HV")
-    bsdf.inputs["Base Color"].default_value = (0.72, 0.14, 0.01, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.35
-    mats["hv_orange"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Dark_Cavity_Matte")
-    bsdf.inputs["Base Color"].default_value = (0.004, 0.004, 0.005, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.72
-    bsdf.inputs["Specular IOR Level"].default_value = 0.12
-    mats["dark_cavity"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Grille_Mesh_Dark")
-    bsdf.inputs["Base Color"].default_value = (0.015, 0.016, 0.019, 1.0)
-    bsdf.inputs["Metallic"].default_value = 0.75
-    bsdf.inputs["Roughness"].default_value = 0.38
-    mats["grille_dark"] = mat
-
-    mat, nt, bsdf, _ = _new_mat("Metal_Chrome_Silver")
-    bsdf.inputs["Base Color"].default_value = (0.78, 0.79, 0.82, 1.0)
-    bsdf.inputs["Metallic"].default_value = 1.0
-    bsdf.inputs["Roughness"].default_value = 0.12
-    mats["chrome"] = mat
-
-    # Blanco técnico satinado (logos en pinzas de freno y matrícula)
-    mat, nt, bsdf, _ = _new_mat("Paint_White_Lettering")
-    bsdf.inputs["Base Color"].default_value = (0.86, 0.87, 0.90, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.20
-    bsdf.inputs["Coat Weight"].default_value = 0.5
-    mats["white_lettering"] = mat
-
-    # 9. INTERIOR: CUERO NEGRO SATINADO vs ALCANTARA CORSA-TEX ATERCIOPELADA (CLARA LECTURA DE MATERIALES!)
-    # Cuero negro con grano natural y brillo suave satinado (sin reflejo gris plano!)
-    mat, nt, bsdf, _ = _new_mat("Interior_Leather_Black")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    vor = nt.nodes.new("ShaderNodeTexVoronoi")
-    vor.inputs["Scale"].default_value = 480.0
-    nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
-    bsdf.inputs["Base Color"].default_value = (0.012, 0.012, 0.014, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.40
-    bsdf.inputs["Specular IOR Level"].default_value = 0.28
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.085
-    bump.inputs["Distance"].default_value = 0.0008
-    nt.links.new(vor.outputs["Distance"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    mats["leather_black"] = mat
-
-    # Alcantara / Corsa-Tex antracita-negro profundo aterciopelada (lujo oscuro, jamás gris pálido!)
-    mat, nt, bsdf, _ = _new_mat("Interior_Alcantara_CorsaTex")
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    noi = nt.nodes.new("ShaderNodeTexNoise")
-    noi.inputs["Scale"].default_value = 780.0
-    noi.inputs["Detail"].default_value = 9.0
-    nt.links.new(tc.outputs["Object"], noi.inputs["Vector"])
-    bsdf.inputs["Base Color"].default_value = (0.008, 0.0085, 0.010, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.92
-    bsdf.inputs["Specular IOR Level"].default_value = 0.10
-    bsdf.inputs["Sheen Weight"].default_value = 0.26
-    bsdf.inputs["Sheen Roughness"].default_value = 0.58
-    bsdf.inputs["Sheen Tint"].default_value = (0.12, 0.13, 0.15, 1.0)
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.14
-    bump.inputs["Distance"].default_value = 0.001
-    nt.links.new(noi.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    mats["alcantara"] = mat
-
-    # Alcantara acolchada con auténtico patrón HEXAGONAL Q-Citura Lamborghini + pespunte rojo fino (cero cuadrícula!)
-    mat_q, nt_q, bsdf_q, _ = _new_mat("Interior_Alcantara_Quilted")
-    tc_q = nt_q.nodes.new("ShaderNodeTexCoord")
-    mp_q = nt_q.nodes.new("ShaderNodeMapping")
-    mp_q.inputs["Scale"].default_value = (2.6, 2.6, 2.6)
-    nt_q.links.new(tc_q.outputs["UV"], mp_q.inputs["Vector"])
-
-    ti_qc = nt_q.nodes.new("ShaderNodeTexImage")
-    ti_qc.image = img_qcit_col
-    nt_q.links.new(mp_q.outputs["Vector"], ti_qc.inputs["Vector"])
-
-    ti_qh = nt_q.nodes.new("ShaderNodeTexImage")
-    ti_qh.image = img_qcit_h
-    nt_q.links.new(mp_q.outputs["Vector"], ti_qh.inputs["Vector"])
-
-    nt_q.links.new(ti_qc.outputs["Color"], bsdf_q.inputs["Base Color"])
-    bsdf_q.inputs["Roughness"].default_value = 0.90
-    bsdf_q.inputs["Specular IOR Level"].default_value = 0.09
-    bsdf_q.inputs["Sheen Weight"].default_value = 0.24
-    bsdf_q.inputs["Sheen Roughness"].default_value = 0.56
-    bsdf_q.inputs["Sheen Tint"].default_value = (0.11, 0.12, 0.14, 1.0)
-
-    bump_q = nt_q.nodes.new("ShaderNodeBump")
-    bump_q.inputs["Strength"].default_value = 0.42
-    bump_q.inputs["Distance"].default_value = 0.0035
-    nt_q.links.new(ti_qh.outputs["Color"], bump_q.inputs["Height"])
-    nt_q.links.new(bump_q.outputs["Normal"], bsdf_q.inputs["Normal"])
-    mats["alcantara_quilted"] = mat_q
-
-    # Costuras y acentos interiores en Rojo Rosso (sobrio y realista, sin aspecto plástico brillante!)
-    mat, nt, bsdf, _ = _new_mat("Interior_Red_Stitch")
-    bsdf.inputs["Base Color"].default_value = (0.44, 0.009, 0.007, 1.0)
-    bsdf.inputs["Roughness"].default_value = 0.56
-    bsdf.inputs["Specular IOR Level"].default_value = 0.25
-    bsdf.inputs["Sheen Weight"].default_value = 0.35
-    mats["interior_red"] = mat
-
-    # 10. TEXTURAS EMPAQUETADAS
-    def _build_tex_mat(mat_name, image, emit_strength=0.0, rough=0.16, metallic=0.0, coat=0.45):
-        m, nt, b, _ = _new_mat(mat_name)
-        ti = nt.nodes.new("ShaderNodeTexImage")
-        ti.image = image
-        ti.extension = 'CLIP'
-        nt.links.new(ti.outputs["Color"], b.inputs["Base Color"])
-        b.inputs["Roughness"].default_value = rough
-        b.inputs["Metallic"].default_value = metallic
-        b.inputs["Coat Weight"].default_value = coat
-        if emit_strength > 0.0:
-            nt.links.new(ti.outputs["Color"], b.inputs["Emission Color"])
-            b.inputs["Emission Strength"].default_value = emit_strength
+    # 8. METALES, ESCAPES TITANIO, MOTOR V12 Y CAVIDADES OSCURAS
+    def _build_metal(mname, rgb, met, rough, spec=0.50):
+        m, _, bm, _ = _new_mat(mname)
+        bm.inputs["Base Color"].default_value = (*rgb, 1.0)
+        bm.inputs["Metallic"].default_value = met
+        bm.inputs["Roughness"].default_value = rough
+        bm.inputs["Specular IOR Level"].default_value = spec
         return m
 
-    mats["plate_bg"] = _build_tex_mat("Plate_Background_SV", img_plate_bg, emit_strength=0.0, rough=0.22, metallic=0.15, coat=0.5)
-    mats["screen_cluster"] = _build_tex_mat("Screen_Driver_Cluster", img_cluster, emit_strength=2.6, rough=0.06, coat=0.8)
-    mats["screen_center"] = _build_tex_mat("Screen_Center_Touch", img_center, emit_strength=2.2, rough=0.06, coat=0.8)
-    mats["screen_passenger"] = _build_tex_mat("Screen_Passenger_HUD", img_pass, emit_strength=2.4, rough=0.06, coat=0.8)
-    mats["bull_crest"] = _build_tex_mat("Badge_Bull_Crest", img_crest, emit_strength=0.0, rough=0.14, metallic=0.72, coat=1.0)
+    mats["aluminum"] = _build_metal("Metal_Aluminum_Machined", (0.68, 0.70, 0.74), 0.92, 0.24)
+    mats["brushed_steel"] = _build_metal("Metal_Brushed_Steel", (0.58, 0.60, 0.64), 0.90, 0.28)
+    mats["titanium_exhaust"] = _build_metal("Metal_Titanium_Exhaust", (0.28, 0.27, 0.28), 0.88, 0.26)
+    mats["exhaust_inner"] = _build_metal("Metal_Exhaust_Soot", (0.008, 0.008, 0.009), 0.30, 0.80, spec=0.20)
+    mats["chrome"] = _build_metal("Metal_Chrome_Mirror", (0.90, 0.92, 0.95), 0.98, 0.04)
+    mats["hv_orange"] = _build_metal("Engine_HV_Orange", (0.85, 0.22, 0.01), 0.05, 0.35)
+    mats["dark_cavity"] = _build_metal("Chassis_Dark_Cavity", (0.0045, 0.0048, 0.0060), 0.08, 0.78, spec=0.22)
+    mats["grille_dark"] = _build_metal("Grille_Dark_Satin", (0.0065, 0.0072, 0.0090), 0.18, 0.60, spec=0.28)
+
+    mat, nt, b, _ = _new_mat("Metal_Gold_Heatshield")
+    b.inputs["Base Color"].default_value = (0.72, 0.55, 0.20, 1.0)
+    b.inputs["Metallic"].default_value = 0.94
+    b.inputs["Roughness"].default_value = 0.28
+    _attach_normal_map(nt, b, img_gold_nrm, scale=10.0, strength=0.45)
+    mats["gold_heatshield"] = mat
+
+    mat, nt, b, _ = _new_mat("Engine_Crinkle_Black")
+    b.inputs["Base Color"].default_value = (0.012, 0.013, 0.016, 1.0)
+    b.inputs["Metallic"].default_value = 0.20
+    b.inputs["Roughness"].default_value = 0.60
+    b.inputs["Specular IOR Level"].default_value = 0.32
+    _attach_normal_map(nt, b, img_crinkle_nrm, scale=22.0, strength=0.48)
+    mats["engine_black"] = mat
+
+    # 9. INTERIOR: CUERO NEGRO, ALCANTARA CORSA-TEX, Q-CITURA HEXAGONAL Y COSTURAS ROJAS
+    mat, nt, b, _ = _new_mat("Interior_Leather_Black")
+    b.inputs["Base Color"].default_value = (0.022, 0.023, 0.027, 1.0)
+    b.inputs["Roughness"].default_value = 0.42
+    b.inputs["Specular IOR Level"].default_value = 0.34
+    _attach_normal_map(nt, b, img_leather_nrm, scale=18.0, strength=0.22)
+    mats["leather_black"] = mat
+
+    mat, nt, b, _ = _new_mat("Interior_Alcantara_Black")
+    b.inputs["Base Color"].default_value = (0.018, 0.019, 0.023, 1.0)
+    b.inputs["Roughness"].default_value = 0.88
+    b.inputs["Specular IOR Level"].default_value = 0.14
+    b.inputs["Sheen Weight"].default_value = 0.04
+    b.inputs["Sheen Roughness"].default_value = 0.72
+    if "Sheen Tint" in b.inputs:
+        b.inputs["Sheen Tint"].default_value = (0.10, 0.11, 0.14, 1.0)
+    mats["alcantara"] = mat
+
+    mat, nt, b, _ = _new_mat("Interior_Alcantara_Quilted")
+    mp = _attach_normal_map(nt, b, img_qcit_nrm, scale=3.2, strength=0.60)
+    tc = nt.nodes.new("ShaderNodeTexImage")
+    tc.image = img_qcit_col
+    nt.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
+    nt.links.new(tc.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Roughness"].default_value = 0.86
+    b.inputs["Specular IOR Level"].default_value = 0.14
+    b.inputs["Sheen Weight"].default_value = 0.04
+    b.inputs["Sheen Roughness"].default_value = 0.72
+    if "Sheen Tint" in b.inputs:
+        b.inputs["Sheen Tint"].default_value = (0.10, 0.11, 0.14, 1.0)
+    mats["alcantara_quilted"] = mat
+
+    mat, nt, b, _ = _new_mat("Interior_Red_Stitch")
+    b.inputs["Base Color"].default_value = (0.50, 0.012, 0.010, 1.0)
+    b.inputs["Roughness"].default_value = 0.52
+    b.inputs["Specular IOR Level"].default_value = 0.28
+    mats["interior_red"] = mat
+
+    # 10. DECALS Y PANTALLAS EMPAQUETADAS (0 objetos FONT!)
+    def _build_tex_mat(mname, image, emit_strength=0.0, rough=0.18, metallic=0.10, coat=0.55):
+        m, nt_t, bt, _ = _new_mat(mname)
+        ti = nt_t.nodes.new("ShaderNodeTexImage")
+        ti.image = image
+        ti.extension = 'CLIP'
+        nt_t.links.new(ti.outputs["Color"], bt.inputs["Base Color"])
+        bt.inputs["Roughness"].default_value = rough
+        bt.inputs["Metallic"].default_value = metallic
+        bt.inputs["Coat Weight"].default_value = coat
+        if emit_strength > 0.0:
+            nt_t.links.new(ti.outputs["Color"], bt.inputs["Emission Color"])
+            bt.inputs["Emission Strength"].default_value = emit_strength
+        return m
+
+    mats["plate_bg"] = _build_tex_mat("Plate_Background_SV", img_plate_sv, emit_strength=0.0, rough=0.22, metallic=0.16, coat=0.55)
+    mats["white_lettering"] = _build_tex_mat("Decal_Lamborghini_DarkScript", img_lambo_dark, emit_strength=0.0, rough=0.22, metallic=0.45, coat=0.60)
+    mats["caliper_logo"] = _build_tex_mat("Decal_Caliper_Lamborghini", img_lambo_caliper, emit_strength=0.0, rough=0.18, metallic=0.15, coat=1.0)
+    mats["screen_cluster"] = _build_tex_mat("Screen_Driver_Cluster", img_cluster, emit_strength=2.4, rough=0.06, metallic=0.0, coat=0.85)
+    mats["screen_center"] = _build_tex_mat("Screen_Center_Touch", img_center, emit_strength=2.0, rough=0.06, metallic=0.0, coat=0.85)
+    mats["screen_passenger"] = _build_tex_mat("Screen_Passenger_HUD", img_pass, emit_strength=2.2, rough=0.06, metallic=0.0, coat=0.85)
+    mats["bull_crest"] = _build_tex_mat("Badge_Bull_Crest", img_bull_crest, emit_strength=0.0, rough=0.14, metallic=0.68, coat=1.0)
 
     return mats
