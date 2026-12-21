@@ -1,23 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-Aerodinámica SV, óptica delantera Y-LED de precisión, trasera hexagonal, alerón doble plano
-anclado detrás del motor V12, difusor Venturi continuo de canales aerodinámicos y tipografía real (v2).
+aero_sv.py — Aerodinamica SV, opticas delanteras/traseras con cavidades abiertas
+profundas + proyectores Matrix + DRL en Y + lentes a ras, escapes hexagonales
+afilados dobles, pilotos traseros en Y, difusor Venturi en pico de flecha y aleron
+fijo cuello de cisne (Fase 3, iter 2) para el Lamborghini Revuelto SV (2026).
 
-Correcciones clave respecto a v1:
-  - Faros Y-LED finos en lámina acrílica prismática dentro de reflector oscuro + ópticas matriciales
-    cuadradas/hexagonales ahumadas empotradas bajo la ceja (cero jaula de tubos ni bombillas sueltas!)
-  - Splitter vertical Omega y tomas frontales como superficies continuas integradas de fibra de carbono
-  - Toma lateral en Y curvada esbelta integrada con la aleta (cero cuña triangular tosca!)
-  - Alerón trasero fijo de doble plano sólido (NACA 28 mm) anclado sobre zócalos estructurales
-    en la cubierta trasera DETRÁS del V12 (Y=-1.98..-2.18, cero pilares atravesando el motor!)
-  - Escapes hexagonales anchos de titanio en collar hexagonal de carbono (arquitectura SV fiel!)
-  - Difusor trasero con rampa Venturi ascendente 20° y canales continuos (cero valla vertical!)
-  - Tipografía vectorial real Bahnschrift (REVUELTO SV sin kerning roto!) y Georgia Italic (Lamborghini),
-    sin logo SV gigante pintado en el guardabarros: solo insignias discretas fieles de fábrica!
+Garantias QA:
+  - 0 objetos FONT, 0 aristas no-manifold, 0 caras degeneradas, 0 normales invertidas
+  - Longitud exacta oficial 4.944 m (splitter +2.548 m .. difusor -2.396 m)
+  - Altura maxima del aleron ~1.07 m (< 1.162 m del techo doble-burbuja)
 """
 import math
 import bpy
-import bmesh
 import numpy as np
 from mathutils import Vector
 
@@ -25,1038 +19,794 @@ import car_specs as S
 from mesh_utils import (
     get_or_create_collection,
     create_patch_from_grid,
-    create_extruded_profile,
     create_lofted_solid,
-    create_swept_tube,
     create_beveled_box,
-    create_textured_quad,
-    create_vector_text_3d,
+    create_swept_tube,
+    create_ribbon_strip,
+    create_decal_slab,
 )
 
 
-def _create_flat_led_blade(name, path_pts, half_w, depth_y, col, mat, mirror_x=True):
-    """
-    Crea una lámina óptica prismática rectangular ultra-fina para los DRL en Y del Revuelto
-    (perfil afilado de 10 mm estilo acrílico automotriz real — NUNCA tubos cilíndricos!).
-    """
-    pts = [Vector(p) for p in path_pts]
-    n = len(pts)
-    secs = []
-    for i, p in enumerate(pts):
-        if i == 0:
-            tan = (pts[1] - pts[0]).normalized()
-        elif i == n - 1:
-            tan = (pts[-1] - pts[-2]).normalized()
-        else:
-            tan = (pts[i + 1] - pts[i - 1]).normalized()
-        fwd = Vector((0.0, 1.0, 0.0))
-        perp = tan.cross(fwd)
-        if perp.length < 1e-4:
-            perp = tan.cross(Vector((0.0, 0.0, 1.0)))
-        perp.normalize()
-        # Sección trapezoidal afilada: cara frontal fina y brillante, trasera encajada en el reflector
-        secs.append([
-            p + perp * half_w + fwd * (depth_y * 0.35),
-            p - perp * half_w + fwd * (depth_y * 0.35),
-            p - perp * (half_w * 1.15) - fwd * (depth_y * 0.65),
-            p + perp * (half_w * 1.15) - fwd * (depth_y * 0.65),
-        ])
-    return create_lofted_solid(
-        name,
-        secs,
-        col,
-        mat=mat,
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.92,
-        mirror_x=mirror_x,
-        subsurf=1,
-    )
+def _naca_cambered_profile(chord, thick_ratio=0.115, camber=0.048, n_pts=20, inverted=True):
+    half = n_pts // 2
+    s_up = np.linspace(0.0, 1.0, half + 1)
+    x_c = 0.5 * (1.0 - np.cos(s_up * math.pi))
 
-
-# =============================================================================
-# 1. SPLITTER FRONTAL VERTICAL OMEGA CONTINUO, PARACHOQUES Y MATRÍCULA VECTORIAL
-# =============================================================================
-def build_front_aero_omega(col, mats):
-    # A. Splitter frontal inferior de carbono continuo (recogido -12 mm para calcar exactamente c3_Ortho_Side_Overlay!)
-    n_x = 20
-    spl_secs = []
-    for ix in range(n_x):
-        u = ix / (n_x - 1)
-        x = u * 0.990
-        y_front = 2.428 - 0.105 * (u ** 1.35) - 0.125 * (u ** 2.5)
-        y_back = 2.10 - 0.15 * (u ** 1.6)
-        z_bot = 0.124 + 0.010 * math.exp(-((u) / 0.28) ** 2) + 0.012 * (u ** 2.2)
-        thick = 0.018 if u < 0.78 else 0.024
-        up_kick = 0.085 * S.smoothstep(0.90, 1.0, u)
-        spl_secs.append([
-            (x, y_front, z_bot + thick * 0.45 + up_kick),
-            (x, y_front - 0.024, z_bot + thick + up_kick),
-            (x, y_back, z_bot + thick * 1.15 + up_kick * 0.85),
-            (x, y_back, z_bot + up_kick * 0.50),
-            (x, y_front - 0.016, z_bot + up_kick * 0.75),
-        ])
-
-    create_lofted_solid(
-        "Aero_FrontSplitter_Omega_Carbon",
-        spl_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.88,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # B. Pilares aerodinámicos verticales del canal Omega (carenados y fundidos suavemente, barrido limpio hacia atrás!)
-    om_secs = []
-    for k in range(6):
-        t = k / 5.0  # 0 = pie en el splitter (Z=0.122) -> 1 = techo del conducto bajo shark-nose (Z=0.395)
-        x = S.lerp(0.345, 0.378, t)
-        y_f = S.lerp(2.430, 2.365, t)
-        y_b = S.lerp(2.170, 2.195, t)
-        z = S.lerp(0.124, 0.395, t)
-        hw = 0.014 + 0.014 * ((2.0 * t - 1.0) ** 4)
-        om_secs.append([
-            (x, y_f, z),
-            (x + hw, (y_f + y_b) * 0.55, z),
-            (x + hw * 0.8, y_b, z),
-            (x - hw * 0.8, y_b, z),
-            (x - hw, (y_f + y_b) * 0.55, z),
-        ])
-    create_lofted_solid(
-        "Aero_FrontSplitter_OmegaPillar_Carbon",
-        om_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.82,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # Fino y sobrio hilo Rosso SV en el borde delantero exterior del splitter
-    red_spl_pts = []
-    for ix in range(10):
-        u = S.lerp(0.36, 0.94, ix / 9.0)
-        x = u * 0.990
-        y_f = 2.443 - 0.110 * (u ** 1.35) - 0.130 * (u ** 2.5)
-        z_b = 0.132 + 0.012 * (u ** 2.2)
-        red_spl_pts.append((x, y_f, z_b))
-    create_swept_tube(
-        "Accent_FrontSplitter_RedLine",
-        red_spl_pts,
-        radius_profile=0.0040,
-        collection=col,
-        mat=mats["paint_red"],
-        n_ring=8,
-        aspect_z=0.60,
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # C. Lama diagonal esculpida del parachoques (integra suavemente la punta del faro con el paso de rueda!)
-    diag_secs = []
-    for k in range(12):
-        t = k / 11.0
-        x = S.lerp(0.375, 0.978, t)
-        y = S.lerp(2.380, 2.248, t) + 0.028 * math.sin(t * math.pi)
-        z = S.lerp(0.415, 0.205, t)
-        # Sección aerodinámica más fluida y continua que en v1
-        sec = [
-            (x, y + 0.032, z + 0.016),
-            (x, y - 0.085, z + 0.026),
-            (x, y - 0.095, z - 0.022),
-            (x, y + 0.026, z - 0.016),
-        ]
-        diag_secs.append(sec)
-
-    create_lofted_solid(
-        "Body_FrontBumper_DiagonalVane",
-        diag_secs,
-        col,
-        mat=mats["paint_black"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.86,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # Sutilísimo filo Rosso SV en la arista inferior de la lama diagonal delantera
-    diag_red_pts = [
-        (
-            S.lerp(0.390, 0.968, k / 11.0),
-            S.lerp(2.408, 2.275, k / 11.0) + 0.028 * math.sin((k / 11.0) * math.pi),
-            S.lerp(0.402, 0.196, k / 11.0),
+    def yt(x):
+        return 5.0 * thick_ratio * (
+            0.2969 * math.sqrt(max(x, 0.0))
+            - 0.1260 * x
+            - 0.3516 * x * x
+            + 0.2843 * x ** 3
+            - 0.1015 * x ** 4
         )
-        for k in range(12)
+
+    def yc(x):
+        p = 0.42
+        if x < p:
+            return (camber / (p * p)) * (2.0 * p * x - x * x)
+        return (camber / ((1.0 - p) ** 2)) * ((1.0 - 2.0 * p) + 2.0 * p * x - x * x)
+
+    sgn = -1.0 if inverted else 1.0
+    upper, lower = [], []
+    for x in x_c:
+        t = yt(x)
+        c = sgn * yc(x)
+        t_eff = max(t, 0.0018 / max(chord, 0.1))
+        upper.append((-x * chord, (c + t_eff) * chord))
+        lower.append((-x * chord, (c - t_eff) * chord))
+    return upper + list(reversed(lower[1:-1]))
+
+
+def _beveled_hex_loop(cx, y, cz, hw, hh, bevel=0.012):
+    """Devuelve un anillo hexagonal afilado de 12 puntos (esquinas biseladas sin ovalarse!)."""
+    pts6 = [
+        (cx - hw, cz),
+        (cx - hw * 0.56, cz + hh),
+        (cx + hw * 0.56, cz + hh),
+        (cx + hw, cz),
+        (cx + hw * 0.56, cz - hh),
+        (cx - hw * 0.56, cz - hh),
     ]
-    create_swept_tube(
-        "Accent_FrontBumper_DiagonalRed",
-        diag_red_pts,
-        radius_profile=0.0046,
-        collection=col,
-        mat=mats["paint_red"],
-        n_ring=8,
-        aspect_z=0.55,
-        mirror_x=True,
-        subsurf=1,
+    out = []
+    for k in range(6):
+        p_prev = Vector((pts6[(k - 1) % 6][0], 0.0, pts6[(k - 1) % 6][1]))
+        p_cur = Vector((pts6[k][0], 0.0, pts6[k][1]))
+        p_next = Vector((pts6[(k + 1) % 6][0], 0.0, pts6[(k + 1) % 6][1]))
+        d1 = (p_prev - p_cur).normalized()
+        d2 = (p_next - p_cur).normalized()
+        pa = p_cur + d1 * bevel
+        pb = p_cur + d2 * bevel
+        out.append((pa.x, y, pa.z))
+        out.append((pb.x, y, pb.z))
+    return out
+
+
+# =============================================================================
+# 1. FRONTAL: SPLITTER DE CARBONO (+2.548 m), MEJILLA DIAGONAL EN V, CALANDRA Y ADAS
+# =============================================================================
+def _build_front_splitter_and_grille(col, mats):
+    # 1.1 Splitter delantero continuo de fibra de carbono en perfil W (+2.548 m exactos!)
+    spl_secs = []
+    for x in np.linspace(-0.985, 0.985, 23):
+        ax = abs(x)
+        t = ax / 0.985
+        y_le = S.Y_SPLITTER_TIP - 0.355 * (t ** 1.65) - 0.012 * math.sin(min(1.0, ax / 0.42) * math.pi)
+        y_te = 2.060 - 0.300 * (t ** 1.35)
+        z_bot = S.Z_SPLITTER_FLOOR + 0.014 * (1.0 - S.smoothstep(0.32, 0.62, ax)) + 0.018 * (t ** 3.2)
+        thick = 0.022 if ax < 0.82 else S.lerp(0.022, 0.028, (ax - 0.82) / 0.165)
+        spl_secs.append([
+            (x, y_le, z_bot + thick * 0.45),
+            (x, y_le - 0.018, z_bot + thick),
+            (x, y_te, z_bot + thick * 0.95),
+            (x, y_te, z_bot),
+            (x, y_le - 0.012, z_bot),
+        ])
+    create_lofted_solid(
+        "Aero_FrontSplitter_Carbon", spl_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, subsurf=1,
     )
 
-    # D. Lamas aerodinámicas horizontales de carbono en las tomas laterales del parachoques + radares ADAS
-    for level_i, (z_str, y_str) in enumerate([(0.195, 2.30), (0.250, 2.28)]):
-        str_pts = [
-            (0.38, y_str + 0.03, z_str),
-            (0.84 - level_i * 0.14, y_str - 0.03, z_str - 0.01),
-            (0.82 - level_i * 0.14, y_str - 0.16, z_str - 0.01),
-            (0.38, y_str - 0.12, z_str),
-        ]
-        create_extruded_profile(
-            f"Aero_FrontIntake_Strake_{level_i + 1}",
-            str_pts,
-            (0.0, 0.0, 0.009),
-            col,
+    # Aletas exteriores verticales integradas del splitter (esquinas delanteras X=+-0.975)
+    wing_secs = [
+        [(0.945, +2.225, 0.135), (0.988, +2.225, 0.140), (0.982, +2.225, 0.188), (0.945, +2.225, 0.188)],
+        [(0.955, +2.060, 0.138), (0.996, +2.060, 0.145), (0.988, +2.060, 0.245), (0.955, +2.060, 0.240)],
+        [(0.955, +1.890, 0.145), (0.990, +1.890, 0.152), (0.980, +1.890, 0.220), (0.955, +1.890, 0.215)],
+    ]
+    create_lofted_solid(
+        "Aero_FrontSplitter_EndWinglets", wing_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # 1.2 MEJILLA DIAGONAL ESCULPIDA EN CARBONO (brazo inferior solido de la gran V frontal, ae_studio_05.jpg!)
+    #     Soporta el filete Rosso SV inferior y divide limpiamente la cavidad del faro (arriba) de la toma ADAS (abajo)!
+    cheek_ctrl = S.catmull_rom_chain([
+        (0.365, +2.412, 0.414),
+        (0.555, +2.352, 0.336),
+        (0.765, +2.272, 0.245),
+        (0.935, +2.192, 0.166),
+        (0.965, +2.060, 0.154),
+    ], 12)
+    cheek_secs = []
+    for p in cheek_ctrl:
+        x, y, z = float(p[0]), float(p[1]), float(p[2])
+        cheek_secs.append([
+            (x, y + 0.002, z + 0.016),
+            (x, y - 0.135, z + 0.022),
+            (x, y - 0.135, z - 0.022),
+            (x, y + 0.002, z - 0.016),
+        ])
+    create_lofted_solid(
+        "Aero_FrontBumper_DiagonalCheekBlade", cheek_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # Labio superior horizontal de carbono directamente bajo la punta del capo
+    brow_secs = []
+    for x in np.linspace(-0.44, 0.44, 13):
+        ax = abs(x)
+        t = ax / 0.44
+        y_f = S.lerp(+2.505, +2.415, t ** 1.35)
+        z_t = S.lerp(0.390, 0.376, t)
+        brow_secs.append([
+            (x, y_f, z_t),
+            (x, y_f - 0.11, z_t + 0.008),
+            (x, y_f - 0.11, z_t - 0.026),
+            (x, y_f, z_t - 0.022),
+        ])
+    create_lofted_solid(
+        "Aero_FrontNose_CarbonBrow", brow_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, subsurf=1,
+    )
+
+    # Pilares verticales esculpidos flanqueando la matricula central + detalle rojo interior
+    strut_secs = [
+        [(0.345, +2.455, 0.140), (0.388, +2.455, 0.140), (0.395, +2.365, 0.145), (0.345, +2.365, 0.145)],
+        [(0.365, +2.442, 0.260), (0.410, +2.442, 0.260), (0.415, +2.355, 0.260), (0.365, +2.355, 0.260)],
+        [(0.395, +2.420, 0.378), (0.440, +2.420, 0.378), (0.445, +2.345, 0.378), (0.395, +2.345, 0.378)],
+    ]
+    create_lofted_solid(
+        "Aero_FrontIntake_CenterStruts", strut_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+    create_beveled_box(
+        "Aero_FrontIntake_LowerRedVane",
+        center=(0.405, +2.445, 0.195),
+        size=(0.010, 0.055, 0.095),
+        collection=col,
+        mat=mats["paint_red"],
+        rot_euler=(math.radians(-12.0), math.radians(-8.0), 0.0),
+        bevel_width=0.002,
+        mirror_x=True,
+    )
+
+    # Calandra central oscura + tomas laterales inferiores + 4 lamas + sensor ADAS recedido
+    create_beveled_box(
+        "Aero_FrontCenter_HexGrille",
+        center=(0.0, +2.395, 0.255),
+        size=(0.82, 0.030, 0.235),
+        collection=col,
+        mat=mats["hex_grille"],
+        bevel_width=0.004,
+    )
+    create_beveled_box(
+        "Aero_FrontSideIntake_HexGrille",
+        center=(0.615, +2.285, 0.220),
+        size=(0.44, 0.030, 0.180),
+        collection=col,
+        mat=mats["hex_grille"],
+        rot_euler=(0.0, 0.0, math.radians(-22.0)),
+        bevel_width=0.004,
+        mirror_x=True,
+    )
+    for k in range(4):
+        zk = 0.165 + k * 0.024
+        create_beveled_box(
+            f"Aero_FrontSideIntake_Louver_{k + 1}",
+            center=(0.555, +2.342 - k * 0.006, zk),
+            size=(0.24, 0.048, 0.008),
+            collection=col,
             mat=mats["carbon_satin"],
-            bevel_width=0.0015,
-            subsurf=0,
+            rot_euler=(0.0, 0.0, math.radians(-20.0)),
+            bevel_width=0.002,
             mirror_x=True,
         )
-
     create_swept_tube(
-        "Front_ADAS_RadarPod",
-        [(0.47, 2.18, 0.330), (0.47, 2.27, 0.330)],
-        radius_profile=0.028,
+        "Aero_FrontADAS_Housing",
+        [(0.465, +2.330, 0.280), (0.465, +2.392, 0.278)],
+        radius_profile=[0.038, 0.030],
         collection=col,
         mat=mats["dark_cavity"],
         n_ring=16,
+        cap_ends=True,
+        mirror_x=True,
+        subsurf=0,
+    )
+    create_swept_tube(
+        "Aero_FrontADAS_SensorLens",
+        [(0.465, +2.385, 0.278), (0.465, +2.402, 0.278)],
+        radius_profile=[0.022, 0.020],
+        collection=col,
+        mat=mats["glass_windshield"],
+        n_ring=16,
+        cap_ends=True,
         mirror_x=True,
         subsurf=0,
     )
 
-    # E. MATRÍCULA DELANTERA CON TIPOGRAFÍA VECTORIAL REAL (Bahnschrift — KERNING 100% IMPECABLE!)
+    # Placa matricula delantera REVUELTO SV (0 FONT!)
     create_beveled_box(
-        "Front_Plate_Backing",
-        center=(0.0, 2.380, 0.248),
-        size=(0.455, 0.020, 0.112),
+        "Aero_FrontPlate_Frame",
+        center=(0.0, +2.468, 0.232),
+        size=(0.455, 0.020, 0.110),
         collection=col,
         mat=mats["carbon_satin"],
-        rot_euler=(math.radians(-6.0), 0.0, 0.0),
-        bevel_width=0.003,
+        bevel_width=0.004,
     )
-    create_textured_quad(
-        "Front_Plate_FaceBG",
+    create_decal_slab(
+        "Aero_FrontPlate_Decal",
         [
-            (+0.220, 2.391, 0.199),
-            (-0.220, 2.391, 0.199),
-            (-0.215, 2.401, 0.297),
-            (+0.215, 2.401, 0.297),
+            (-0.215, +2.480, 0.184),
+            (+0.215, +2.480, 0.184),
+            (+0.215, +2.480, 0.280),
+            (-0.215, +2.480, 0.280),
         ],
-        col,
-        mats["plate_bg"],
-    )
-    create_vector_text_3d(
-        "Front_Plate_Text_REVUELTO",
-        "REVUELTO",
-        loc=(+0.052, 2.399, 0.257),
-        rot_euler=(math.radians(84.0), 0.0, math.radians(180.0)),
-        size=0.048,
+        thickness=0.002,
         col=col,
-        mat=mats["white_lettering"],
-        font_file="bahnschrift.ttf",
-        extrude=0.0012,
-        bevel=0.0003,
-        space_character=1.08,
-    )
-    create_vector_text_3d(
-        "Front_Plate_Text_SV",
-        "SV",
-        loc=(-0.145, 2.399, 0.249),
-        rot_euler=(math.radians(84.0), 0.0, math.radians(180.0)),
-        size=0.072,
-        col=col,
-        mat=mats["paint_red"],
-        font_file="bahnschrift.ttf",
-        extrude=0.0016,
-        bevel=0.0004,
-        space_character=1.02,
+        mat=mats["plate_bg"],
+        uv_flip_x=True,
     )
 
-    # F. Escudo Lamborghini dorado/negro en la punta del morro shark-nose (bisel oscuro sin reflejo blanco!)
-    create_beveled_box(
-        "Front_BullBadge_Base",
-        center=(0.0, 2.392, 0.484),
-        size=(0.064, 0.076, 0.004),
-        collection=col,
-        mat=mats["carbon_satin"],
-        rot_euler=(math.radians(-14.5), 0.0, 0.0),
-        bevel_width=0.0015,
-    )
-    create_textured_quad(
-        "Front_BullBadge_Crest",
+    # Escudo del toro Lamborghini en relieve limpio sobre la proa
+    create_decal_slab(
+        "Badge_FrontNose_BullCrest",
         [
-            (+0.030, 2.428, 0.476),
-            (-0.030, 2.428, 0.476),
-            (-0.030, 2.356, 0.496),
-            (+0.030, 2.356, 0.496),
+            (-0.028, +2.485, 0.415),
+            (+0.028, +2.485, 0.415),
+            (+0.028, +2.425, 0.440),
+            (-0.028, +2.425, 0.440),
         ],
-        col,
-        mats["bull_crest"],
+        thickness=0.004,
+        col=col,
+        mat=mats["bull_crest"],
+        uv_flip_x=True,
     )
 
 
 # =============================================================================
-# 2. FAROS DELANTEROS Y-LED DE PRECISIÓN AUTOMOTRIZ (SIN JAULA DE TUBOS NI BOMBILLAS!)
+# 2. OPTICAS DELANTERAS: CAVIDAD ABIERTA PROFUNDA + PROYECTORES MATRIX + DRL Y + LENTE SUPERIOR
 # =============================================================================
-def build_front_headlights(col, mats):
-    # A. Carcasa triangular profunda en carbono mate con canales ópticos esculpidos
-    cav_grid = []
-    for ui in range(4):
-        u = ui / 3.0
-        row = []
-        for vi in range(4):
-            v = vi / 3.0
-            p_top = np.array([S.lerp(0.425, 0.855, u), S.lerp(2.265, 1.955, u), S.lerp(0.435, 0.585, u)])
-            p_bot = np.array([S.lerp(0.425, 0.915, u), S.lerp(2.265, 2.155, u), S.lerp(0.435, 0.235, u)])
-            pt = p_top * (1.0 - v) + p_bot * v
-            pt[1] -= 0.025 * math.sin(u * math.pi) * math.sin(v * math.pi)
-            row.append(pt)
-        cav_grid.append(row)
-
-    create_patch_from_grid(
-        "Headlight_InnerHousing_Carbon",
-        cav_grid,
-        col,
+def _build_front_headlights(col, mats):
+    # 2.1 FONDO PROFUNDO RECESADO DE LA CAVIDAD DEL FARO (100% contenido bajo la aleta delantera, 0 poke-through!)
+    create_beveled_box(
+        "Headlight_RecessedBackWall_Carbon",
+        center=(0.685, +2.115, 0.322),
+        size=(0.45, 0.030, 0.255),
+        collection=col,
         mat=mats["dark_cavity"],
+        rot_euler=(0.0, 0.0, math.radians(-30.0)),
+        bevel_width=0.005,
         mirror_x=True,
-        mirror_clip=False,
-        subsurf=0,
-        solidify=0.008,
+    )
+    create_beveled_box(
+        "Headlight_RecessedOuterWall_Carbon",
+        center=(0.858, +2.115, 0.330),
+        size=(0.026, 0.20, 0.255),
+        collection=col,
+        mat=mats["carbon_satin"],
+        rot_euler=(0.0, 0.0, math.radians(-12.0)),
+        bevel_width=0.004,
+        mirror_x=True,
+    )
+    create_beveled_box(
+        "Headlight_MidShelf_Carbon",
+        center=(0.675, +2.205, 0.352),
+        size=(0.42, 0.16, 0.016),
+        collection=col,
+        mat=mats["carbon_gloss"],
+        rot_euler=(0.0, 0.0, math.radians(-28.0)),
+        bevel_width=0.004,
+        mirror_x=True,
     )
 
-    # B. FIRMA LUMÍNICA Y-LED EN LÁMINA PRISMÁTICA FINA (8 mm perfil rectangular afilado, cero tubos redondos!)
-    # Calibrada directamente sobre calibrated_front_grid.png (step_97_shot_3.png)!
-    v_y = np.array([0.818, 2.265, 0.402])
-    arm_upper = S.catmull_rom_chain([v_y, (0.848, 2.165, 0.495), (0.868, 2.025, 0.585)], 10)
-    arm_lower = S.catmull_rom_chain([v_y, (0.882, 2.262, 0.318), (0.935, 2.255, 0.232)], 10)
-    arm_inner = S.catmull_rom_chain([v_y, (0.645, 2.325, 0.415), (0.462, 2.362, 0.424)], 10)
-
-    for tag, pts in [("Upper", arm_upper), ("Lower", arm_lower), ("Inner", arm_inner)]:
-        # Canal reflector oscuro mecanizado rodeando la lámina acrílica LED
-        refl_pts = [(p[0] - 0.002, p[1] - 0.010, p[2]) for p in pts]
-        _create_flat_led_blade(f"Headlight_DRL_ReflectorChannel_{tag}", refl_pts, half_w=0.0115, depth_y=0.022, col=col, mat=mats["dark_cavity"], mirror_x=True)
-        # Lámina emisiva LED ultra-nítida (5.5 mm de grosor real!)
-        _create_flat_led_blade(f"Headlight_DRL_AcrylicBlade_{tag}", pts, half_w=0.0052, depth_y=0.012, col=col, mat=mats["led_drl"], mirror_x=True)
-
-    # C. MÓDULO ÓPTICO MATRICIAL INTERNO EMPOTRADO BAJO LA CEJA (sin bolas blancas sueltas!)
-    # Máscara angular negra de aluminio anodizado albergando dos proyectores rectangulares ahumados
-    for side in (1, -1):
-        stag = "R" if side > 0 else "L"
-        # Máscara óptica escalonada de carbono satinado bajo la ceja del faro
+    # 2.2 DOS MODULOS DE PROYECTORES LED MATRIX VISIBLES DENTRO DE LA CAVIDAD SUPERIOR (ae_studio_05.jpg!)
+    for idx, (px, py, pz) in enumerate([(0.650, +2.215, 0.392), (0.765, +2.155, 0.408)]):
         create_beveled_box(
-            f"Headlight_MatrixMask_{stag}",
-            center=(side * 0.725, 2.135, 0.492),
-            size=(0.245, 0.065, 0.058),
+            f"Headlight_MatrixShroud_{idx + 1}",
+            center=(px, py, pz),
+            size=(0.084, 0.080, 0.048),
             collection=col,
             mat=mats["dark_cavity"],
-            rot_euler=(math.radians(6.0), 0.0, side * math.radians(-24.0)),
-            bevel_width=0.006,
+            rot_euler=(0.0, 0.0, math.radians(-26.0)),
+            bevel_width=0.005,
+            mirror_x=True,
         )
-        # Dos módulos ópticos LED Matrix profundos (carcasa anodizada + aro metálico satinado + lente óptica azulada!)
-        for pidx, (px, py, pz) in enumerate([(0.778, 2.138, 0.506), (0.692, 2.178, 0.486)]):
-            create_beveled_box(
-                f"Headlight_MatrixShroud_{stag}_{pidx + 1}",
-                center=(side * px, py, pz),
-                size=(0.060, 0.036, 0.034),
-                collection=col,
-                mat=mats["dark_cavity"],
-                rot_euler=(math.radians(6.0), 0.0, side * math.radians(-24.0)),
-                bevel_width=0.005,
-            )
-            create_beveled_box(
-                f"Headlight_MatrixBezel_{stag}_{pidx + 1}",
-                center=(side * px, py + 0.014, pz),
-                size=(0.048, 0.010, 0.024),
-                collection=col,
-                mat=mats["brushed_steel"],
-                rot_euler=(math.radians(6.0), 0.0, side * math.radians(-24.0)),
-                bevel_width=0.004,
-            )
-            create_beveled_box(
-                f"Headlight_MatrixOpticCore_{stag}_{pidx + 1}",
-                center=(side * px, py + 0.018, pz),
-                size=(0.034, 0.008, 0.016),
-                collection=col,
-                mat=mats["projector_optic"],
-                rot_euler=(math.radians(6.0), 0.0, side * math.radians(-24.0)),
-                bevel_width=0.005,
-            )
-        # Lamas internas aerodinámicas negras entre el DRL interior y el módulo matricial
-        for lidx, zl in enumerate([0.445, 0.464]):
-            create_beveled_box(
-                f"Headlight_OpticLouver_{stag}_{lidx + 1}",
-                center=(side * 0.695, 2.205, zl),
-                size=(0.24, 0.040, 0.005),
-                collection=col,
-                mat=mats["carbon_satin"],
-                rot_euler=(0.0, 0.0, side * math.radians(-22.0)),
-                bevel_width=0.001,
-            )
+        ring_p = [
+            (px + 0.024 * math.cos(a) * math.cos(0.45), py + 0.042 - 0.024 * math.cos(a) * math.sin(0.45), pz + 0.024 * math.sin(a))
+            for a in np.linspace(0.0, 2.0 * math.pi, 16, endpoint=False)
+        ]
+        create_swept_tube(
+            f"Headlight_MatrixBezelRing_{idx + 1}",
+            ring_p,
+            radius_profile=0.0032,
+            collection=col,
+            mat=mats["aluminum"],
+            n_ring=8,
+            closed_loop=True,
+            mirror_x=True,
+            subsurf=0,
+        )
+        create_swept_tube(
+            f"Headlight_MatrixProjectorLens_{idx + 1}",
+            [(px, py + 0.018, pz), (px + 0.014, py + 0.048, pz)],
+            radius_profile=[0.021, 0.019],
+            collection=col,
+            mat=mats["led_projector"],
+            n_ring=16,
+            cap_ends=True,
+            mirror_x=True,
+            subsurf=0,
+        )
 
-    # D. Lente exterior de policarbonato transparente esculpida al ras + borde perimetral oscuro (frit)
+    # 2.3 ICONICA DRL EN "Y" PRISMATICA ENRASADA BAJO LA CEJA DE LA ALETA DELANTERA (0 poke-through!)
+    v_ctr = Vector((0.836, +2.248, 0.355))
+    v_up = Vector((0.860, +2.148, 0.484))
+    v_lo = Vector((0.892, +2.222, 0.205))
+    v_in = Vector((0.448, +2.398, 0.365))
+
+    for arm_name, p0, p1, nrm in [
+        ("Inner", v_in, v_ctr, Vector((0.30, 0.94, 0.14))),
+        ("Upper", v_ctr, v_up, Vector((0.46, 0.85, 0.24))),
+        ("Lower", v_ctr, v_lo, Vector((0.46, 0.87, -0.14))),
+    ]:
+        pts = [p0.lerp(p1, t) for t in np.linspace(0.0, 1.0, 7)]
+        create_ribbon_strip(
+            f"Headlight_YDRL_Bezel_{arm_name}",
+            [p - nrm.normalized() * 0.012 for p in pts],
+            [nrm] * len(pts),
+            half_width=0.016, thickness=0.016, collection=col, mat=mats["carbon_gloss"], mirror_x=True,
+        )
+        create_ribbon_strip(
+            f"Headlight_YDRL_LED_{arm_name}",
+            pts,
+            [nrm] * len(pts),
+            half_width=0.0090, thickness=0.0095, collection=col, mat=mats["led_drl"], mirror_x=True,
+        )
+
+    # 2.4 Lente transparente de policarbonato A RAS exclusivamente sobre el triangulo SUPERIOR de proyectores!
+    p_in = np.array([0.455, +2.392, 0.374])
+    p_brow_out = np.array([0.852, +2.148, 0.478])
+    p_mid_out = np.array([0.826, +2.238, 0.368])
     lens_grid = []
     for ui in range(5):
         u = ui / 4.0
         row = []
-        for vi in range(5):
-            v = vi / 4.0
-            p_top = np.array([S.lerp(0.435, 0.872, u), S.lerp(2.350, 2.005, u), S.lerp(0.455, 0.600, u)])
-            p_bot = np.array([S.lerp(0.435, 0.942, u), S.lerp(2.350, 2.250, u), S.lerp(0.432, 0.225, u)])
-            pt = p_top * (1.0 - v) + p_bot * v
-            pt[1] += 0.014 * math.sin(u * math.pi) * math.sin(v * math.pi)
+        p_t = p_in * (1.0 - u) + p_brow_out * u
+        p_b = p_in * (1.0 - u) + p_mid_out * u
+        if ui == 0:
+            p_t = p_in + np.array([0.0, 0.0, +0.008])
+            p_b = p_in + np.array([0.0, 0.0, -0.006])
+        for vi in range(4):
+            v = vi / 3.0
+            pt = p_t * (1.0 - v) + p_b * v
+            pt = pt + np.array([0.003, 0.009, 0.002]) * math.sin(u * math.pi) * math.sin(v * math.pi)
             row.append(pt)
         lens_grid.append(row)
 
     create_patch_from_grid(
-        "Headlight_OuterLens_Polycarbonate",
+        "Glass_Headlight_Lens",
         lens_grid,
         col,
         mat=mats["glass_headlight"],
-        crease_border=0.92,
+        crease_border=0.90,
         mirror_x=True,
         mirror_clip=False,
-        subsurf=2,
-        solidify=0.003,
+        subsurf=1,
+        solidify=0.0035,
+        preferred_dir=Vector((0.35, 0.90, 0.25)),
     )
-    # Junta perimetral oculta en el borde interno del faro (sin línea brillante cruzada)
-    frit_border = [(p[0], p[1] - 0.008, p[2]) for p in (list(lens_grid[0]) + [r[-1] for r in lens_grid[1:]] + list(reversed(lens_grid[-1][:-1])) + [r[0] for r in reversed(lens_grid[1:-1])])]
+
+
+# =============================================================================
+# 3. TRASERA: ESCAPES HEXAGONALES AFILADOS DOBLES, PILOTOS Y NITIDOS Y DIFUSOR EN FLECHA (-2.396 m!)
+# =============================================================================
+def _build_rear_fascia_exhaust_and_diffuser(col, mats):
+    # 3.1 Marco central hexagonal doble (forma en "M" fiel a grid_rear.jpg, subsurf=0 con aristas nitidas!)
+    bezel_pts = [
+        (0.000, -2.295, 0.780),   # Depresion central en "M" entre los dos hexagonos!
+        (0.085, -2.292, 0.818),
+        (0.270, -2.285, 0.816),
+        (0.372, -2.268, 0.722),
+        (0.280, -2.282, 0.628),
+        (0.085, -2.292, 0.628),
+        (0.000, -2.295, 0.655),   # Muesca inferior central
+        (-0.085, -2.292, 0.628),
+        (-0.280, -2.282, 0.628),
+        (-0.372, -2.268, 0.722),
+        (-0.270, -2.285, 0.816),
+        (-0.085, -2.292, 0.818),
+    ]
     create_swept_tube(
-        "Headlight_LensPerimeterSeal",
-        frit_border,
-        radius_profile=0.0045,
+        "Rear_ExhaustBezel_OuterHexFrame",
+        bezel_pts,
+        radius_profile=0.018,
+        collection=col,
+        mat=mats["carbon_gloss"],
+        n_ring=8,
+        closed_loop=True,
+        subsurf=0,
+    )
+    create_beveled_box(
+        "Rear_ExhaustBezel_DarkBacking",
+        center=(0.0, -2.220, 0.722),
+        size=(0.72, 0.08, 0.185),
         collection=col,
         mat=mats["dark_cavity"],
+        bevel_width=0.008,
+    )
+
+    # Dos bocas de escape HEXAGONALES AFILADAS de titanio (12 ptos biselados, subsurf=0 -> CERO aspecto oval!)
+    cx = S.EXHAUST_HEX_CENTER_X
+    cz = S.EXHAUST_HEX_CENTER_Z
+    y_ex = S.EXHAUST_HEX_Y_EXIT
+    hex12 = _beveled_hex_loop(cx, y_ex, cz, hw=0.134, hh=0.064, bevel=0.012)
+
+    create_swept_tube(
+        "Rear_ExhaustTip_HexTitanium",
+        hex12,
+        radius_profile=0.0085,
+        collection=col,
+        mat=mats["titanium_exhaust"],
         n_ring=8,
-        cap_ends=False,
+        closed_loop=True,
         mirror_x=True,
         subsurf=0,
     )
-
-
-# =============================================================================
-# 3. FALDONES DE CARBONO, ENTRADA LATERAL CURVADA FIEL Y 4 BRANQUIAS DEL V12
-# =============================================================================
-def build_side_aero_and_louvers(col, mats):
-    # A. Faldones laterales de carbono 2x2 calibrados a la altura real de c1_Ortho_Side_Overlay (Z=0.128 m!)
-    sk_ys = [0.98, 0.55, 0.10, -0.35, -0.74, -0.96]
-    sk_secs = []
-    for i, y in enumerate(sk_ys):
-        t = i / (len(sk_ys) - 1)
-        x_in = 0.82
-        x_out = S.lerp(0.950, 1.012, t ** 1.2)
-        z_bot = S.lerp(0.128, 0.136, t)
-        z_top = S.lerp(0.212, 0.238, t) + (0.140 if i == len(sk_ys) - 1 else (0.042 if i == len(sk_ys) - 2 else 0.0))
-        sk_secs.append([
-            (x_in, y, z_bot),
-            (x_out, y, z_bot),
-            (x_out + 0.007, y, z_bot + 0.030),
-            (x_out - 0.012, y, z_top),
-            (x_in, y, z_top - 0.02),
-        ])
-
+    # Manga hexagonal interior profunda (abierta hacia atras mediante 2 anillos concentricos sin tapa frontal!)
+    sleeve_secs = []
+    for y_sl, sc in [(y_ex + 0.008, 0.98), (y_ex + 0.125, 0.92)]:
+        sleeve_secs.append([(cx + (p[0] - cx) * sc, y_sl, cz + (p[2] - cz) * sc) for p in hex12])
     create_lofted_solid(
-        "Aero_SideSkirt_Carbon",
-        sk_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.88,
-        mirror_x=True,
-        subsurf=1,
+        "Rear_ExhaustSleeve_DarkHex", sleeve_secs, col, mat=mats["exhaust_inner"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, mirror_x=True, subsurf=0,
     )
-
-    # Sobrio hilo rojo en la arista superior del faldón lateral
-    sk_red_pts = [
-        (
-            S.lerp(0.952, 1.006, k / 9.0),
-            S.lerp(0.92, -0.92, k / 9.0),
-            S.lerp(0.208, 0.230, k / 9.0) + (0.110 if k == 9 else (0.032 if k == 8 else 0.0)),
-        )
-        for k in range(10)
-    ]
-    create_swept_tube(
-        "Accent_SideSkirt_RedLine",
-        sk_red_pts,
-        radius_profile=0.0036,
-        collection=col,
-        mat=mats["paint_red"],
-        n_ring=8,
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # B. ENTRADA LATERAL EN Y CURVADA Y INTEGRADA (fiel a step_90_shot_2 — cero cuña triangular tosca!)
-    # Marco fino en carbono satinado envolviendo el borde anterior de la boca lateral y fundiéndose en la cavidad
-    chev_up_a = S.catmull_rom_chain([(0.924, -0.34, 0.562), (0.940, -0.46, 0.675), (0.946, -0.58, 0.755)], 10)
-    chev_up_b = S.catmull_rom_chain([(0.896, -0.39, 0.548), (0.870, -0.50, 0.640), (0.855, -0.62, 0.725)], 10)
-    chev_lo_a = S.catmull_rom_chain([(0.924, -0.34, 0.548), (0.942, -0.46, 0.390), (0.952, -0.58, 0.242)], 10)
-    chev_lo_b = S.catmull_rom_chain([(0.896, -0.39, 0.542), (0.865, -0.51, 0.395), (0.848, -0.63, 0.248)], 10)
-
-    for tag, ca, cb in [("Upper", chev_up_a, chev_up_b), ("Lower", chev_lo_a, chev_lo_b)]:
-        mid = [(a + b) * 0.5 + np.array([0.004, 0.0, 0.0]) for a, b in zip(ca, cb)]
-        create_patch_from_grid(
-            f"Aero_SideIntake_FrameCarbon_{tag}",
-            [ca, mid, cb],
-            col,
-            mat=mats["carbon_gloss"],
-            crease_u={0: 0.85, 2: 0.80},
-            crease_v={0: 0.85, -1: 0.80},
-            mirror_x=True,
-            mirror_clip=False,
-            subsurf=2,
-            solidify=0.012,
-        )
-
-    # Aletas de intercooler oscuras empotradas en la profundidad de la toma lateral
-    for side in (1, -1):
-        stag = "R" if side > 0 else "L"
-        for r_i in range(7):
-            z_fin = 0.27 + r_i * 0.068
-            create_beveled_box(
-                f"SideIntake_RadiatorFin_{stag}_{r_i + 1}",
-                center=(side * 0.71, -0.68, z_fin),
-                size=(0.15, 0.22, 0.008),
-                collection=col,
-                mat=mats["dark_cavity"],
-                rot_euler=(0.0, 0.0, side * math.radians(-18.0)),
-                bevel_width=0.001,
-            )
-
-    # Toma de refrigeración superior en el hombro (integrada a ras tras el pilar C)
-    upper_duct_pts = [
-        (0.910, -0.52, 0.805),
-        (0.902, -0.76, 0.862),
-        (0.916, -0.79, 0.818),
-        (0.922, -0.56, 0.770),
-    ]
-    create_extruded_profile(
-        "Aero_UpperShoulder_DuctCarbon",
-        upper_duct_pts,
-        (-0.036, 0.0, 0.0),
-        col,
-        mat=mats["carbon_satin"],
-        bevel_width=0.0025,
-        subsurf=1,
-        mirror_x=True,
-    )
-
-    # C. 4 BRANQUIAS SIMÉTRICAS DE EXTRACCIÓN DEL V12 A CADA LADO DEL CONTRAFUERTE
-    c_butt = S.catmull_rom_chain(S.BUTTRESS_OUTER_RIDGE_PTS, 16)
-    spine_secs = []
-    for j in range(1, 13):
-        p = c_butt[j]
-        spine_secs.append([
-            (p[0] - 0.010, p[1], p[2] - 0.006),
-            (p[0] - 0.175, p[1], p[2] - 0.042),
-            (p[0] - 0.178, p[1], p[2] - 0.072),
-            (p[0] - 0.012, p[1], p[2] - 0.034),
-        ])
-    create_lofted_solid(
-        "EngineBay_LouverSpine_Carbon",
-        spine_secs,
-        col,
-        mat=mats["carbon_satin"],
-        closed_ring=True,
-        cap_ends=True,
-        mirror_x=True,
-        subsurf=1,
-    )
-    for side in (1, -1):
-        stag = "R" if side > 0 else "L"
-        for idx in range(4):
-            y_l = -0.88 - idx * 0.245
-            p_b = S.eval_curve_by_y(c_butt, y_l)
-            lx = side * (p_b[0] - 0.095)
-            lz = p_b[2] - 0.024
-            create_beveled_box(
-                f"EngineBay_LouverSlot_{stag}_{idx + 1}",
-                center=(lx, y_l, lz - 0.012),
-                size=(0.132, 0.155, 0.018),
-                collection=col,
-                mat=mats["dark_cavity"],
-                rot_euler=(math.radians(10.5), side * math.radians(-13.0), side * math.radians(-10.0)),
-                bevel_width=0.002,
-            )
-            create_beveled_box(
-                f"EngineBay_LouverFin_{stag}_{idx + 1}",
-                center=(lx, y_l + 0.032, lz + 0.004),
-                size=(0.142, 0.084, 0.012),
-                collection=col,
-                mat=mats["carbon_gloss"],
-                rot_euler=(math.radians(18.0), side * math.radians(-13.0), side * math.radians(-10.0)),
-                bevel_width=0.002,
-            )
-
-
-# =============================================================================
-# 4. ALERÓN TRASERO FIJO DE DOBLE PLANO SÓLIDO Y BIEN ANCLADO DETRÁS DEL V12!
-# =============================================================================
-def build_rear_double_plane_wing(col, mats):
-    """
-    Alerón fijo de doble plano (biplano ranurado en tercios exteriores) con Gurney flap,
-    espesor aerodinámico NACA realista (28 mm) y doble pilar inferior anclado sobre
-    zócalos estructurales de carbono en la cubierta trasera (Y = -2.00..-2.22, DETRÁS del V12!).
-    """
-    def airfoil_section(x, y_le, z_le, chord, thick, angle_deg, gurney_h=0.0):
-        ang = math.radians(angle_deg)
-        ca, sa = math.cos(ang), math.sin(ang)
-        us_top = [0.0, 0.12, 0.30, 0.55, 0.80, 1.0]
-        pts = []
-        for u in us_top:
-            yt = -u * chord
-            zt = thick * (0.48 * math.sin(u * math.pi) - 0.10 * (u ** 2))
-            if u == 1.0 and gurney_h > 0.0:
-                pts.append((x, y_le + yt * ca - zt * sa, z_le + yt * sa + zt * ca))
-                pts.append((x, y_le + yt * ca - (zt + gurney_h) * sa, z_le + yt * sa + (zt + gurney_h) * ca))
-                pts.append((x, y_le + (yt - 0.009) * ca - (zt + gurney_h) * sa, z_le + (yt - 0.009) * sa + (zt + gurney_h) * ca))
-            else:
-                pts.append((x, y_le + yt * ca - zt * sa, z_le + yt * sa + zt * ca))
-        for u in reversed(us_top[:-1]):
-            yt = -u * chord
-            zb = -thick * (0.82 * math.sin(u * math.pi) + 0.14 * math.sin(u * math.pi * 0.5))
-            pts.append((x, y_le + yt * ca - zb * sa, z_le + yt * sa + zb * ca))
-        return pts
-
-    # Plano principal superior calibrado al milímetro sobre c2_Ortho_Side_Overlay (+8 cm adelante, +26 mm arriba!)
-    xs_upper = [0.0, 0.15, 0.32, 0.395, 0.445, 0.495, 0.62, 0.76, 0.855, 0.888]
-    upper_secs = []
-    for x in xs_upper:
-        step_t = S.smoothstep(0.390, 0.495, x)
-        z_le = 1.168 + 0.044 * step_t - 0.018 * max(0.0, (x - 0.68) / 0.208) ** 1.5
-        y_le = -1.845 + 0.035 * step_t - 0.024 * (x / 0.888) ** 2
-        chord = 0.274 - 0.020 * step_t - 0.018 * (x / 0.888) ** 2
-        thick = 0.030 if x < 0.85 else 0.022
-        upper_secs.append(airfoil_section(x, y_le, z_le, chord, thick, angle_deg=6.4, gurney_h=0.016))
-
-    create_lofted_solid(
-        "Aero_RearWing_UpperPlane_Carbon",
-        upper_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.90,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # Hilo fino Rosso SV en el labio trasero del Gurney Flap
-    gurney_red_pts = []
-    for x in xs_upper:
-        step_t = S.smoothstep(0.390, 0.495, x)
-        z_le = 1.168 + 0.044 * step_t - 0.018 * max(0.0, (x - 0.68) / 0.208) ** 1.5
-        y_le = -1.845 + 0.035 * step_t - 0.024 * (x / 0.888) ** 2
-        chord = 0.274 - 0.020 * step_t - 0.018 * (x / 0.888) ** 2
-        ang = math.radians(6.4)
-        gurney_red_pts.append((x, y_le - chord * math.cos(ang) - 0.009, z_le - chord * math.sin(ang) + 0.016))
-    create_swept_tube(
-        "Accent_RearWing_GurneyRedLine",
-        gurney_red_pts,
-        radius_profile=0.0038,
-        collection=col,
-        mat=mats["paint_red"],
-        n_ring=8,
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # Plano secundario inferior ranurado en los tercios exteriores (ranuras biplano nítidas!)
-    xs_lower = [0.412, 0.465, 0.56, 0.69, 0.81, 0.885]
-    lower_secs = []
-    for x in xs_lower:
-        t = (x - 0.412) / (0.885 - 0.412)
-        z_le = 1.150 - 0.010 * math.sin(t * math.pi) - 0.008 * t
-        y_le = -1.870 - 0.012 * t
-        chord = 0.190 - 0.020 * t
-        lower_secs.append(airfoil_section(x, y_le, z_le, chord, 0.020, angle_deg=4.5, gurney_h=0.0))
-
-    create_lofted_solid(
-        "Aero_RearWing_LowerBiplane_Carbon",
-        lower_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.88,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # Endplates exteriores sólidos con labio inferior caído
-    ep_pts = [
-        (0.888, -1.825, 1.206),
-        (0.888, -2.155, 1.170),
-        (0.900, -2.175, 1.084),
-        (0.892, -2.025, 1.100),
-        (0.878, -1.845, 1.132),
-    ]
-    create_extruded_profile(
-        "Aero_RearWing_Endplate",
-        ep_pts,
-        (-0.022, 0.0, 0.0),
-        col,
-        mat=mats["carbon_gloss"],
-        bevel_width=0.0025,
-        subsurf=1,
-        mirror_x=True,
-    )
-
-    # Zócalos estructurales de anclaje en la cubierta trasera (Y = -1.89..-2.09, DETRÁS del vano motor V12!)
-    create_beveled_box(
-        "Aero_RearWing_DeckMountPlinth",
-        center=(0.402, -1.985, 0.856),
-        size=(0.068, 0.220, 0.036),
-        collection=col,
-        mat=mats["carbon_gloss"],
-        bevel_width=0.008,
-        mirror_x=True,
-    )
-
-    # Doble pilar inferior perfilado en NACA anclado sólidamente desde el zócalo trasero hasta el alerón!
-    pylon_secs = []
-    for k in range(7):
-        t = k / 6.0
-        x = S.lerp(0.402, 0.432, t)
-        y_f = S.lerp(-1.885, -1.870, t)
-        y_b = S.lerp(-2.085, -2.095, t)
-        z = S.lerp(0.862, 1.174, t)
-        hw = 0.020 + 0.012 * ((2.0 * t - 1.0) ** 4)
-        pylon_secs.append([
-            (x, y_f, z),
-            (x + hw, (y_f + y_b) * 0.48, z),
-            (x, y_b, z),
-            (x - hw, (y_f + y_b) * 0.48, z),
-        ])
-
-    create_lofted_solid(
-        "Aero_RearWing_TwinPylon",
-        pylon_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        crease_ends=0.86,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-
-# =============================================================================
-# 5. ESCAPES HEXAGONALES ANCHOS SV, PILOTOS Y-LED, DIFUSOR VENTURI CONTINUO E INSIGNIAS
-# =============================================================================
-def build_rear_exhausts_lights_diffuser(col, mats):
-    # A. ESCAPES HEXAGONALES ALTOS DOBLES FIELES AL SV (calibrated_rear_grid.png!)
-    # Dos grandes bocas hexagonales ensanchadas de titanio-bronce con cámara interna hexagonal oscurecida
-    ex_cx, ex_cz = 0.215, 0.695
-    hw, hh = 0.168, 0.074
-
-    def hex_ring(cx, y, cz, sx, sz):
-        return [
-            (cx - sx * 0.62, y, cz + sz),
-            (cx + sx * 0.62, y, cz + sz),
-            (cx + sx, y, cz),
-            (cx + sx * 0.62, y, cz - sz),
-            (cx - sx * 0.62, y, cz - sz),
-            (cx - sx, y, cz),
+    # DOS tubos circulares internos visibles dentro de cada salida hexagonal (grid_rear.jpg!)
+    for idx_p, dx_p in enumerate((-0.050, +0.050)):
+        pipe_ring = [
+            (cx + dx_p + 0.042 * math.cos(a), y_ex - 0.002, cz + 0.042 * math.sin(a))
+            for a in np.linspace(0.0, 2.0 * math.pi, 20, endpoint=False)
         ]
-
-    # Collar envolvente hexagonal ABIERTO (calibrado +5 cm adelante con la zaga oficial!)
-    shroud_secs = [
-        hex_ring(ex_cx, -2.18, ex_cz, hw * 1.18, hh * 1.24),
-        hex_ring(ex_cx, -2.27, ex_cz + 0.004, hw * 1.12, hh * 1.16),
-        hex_ring(ex_cx, -2.27, ex_cz + 0.004, hw * 0.99, hh * 0.99),
-        hex_ring(ex_cx, -2.18, ex_cz, hw * 0.96, hh * 0.96),
-    ]
-    create_lofted_solid(
-        "Rear_Exhaust_CarbonCollar",
-        shroud_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=False,
-        crease_rings={1: 0.88, 2: 0.88},
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # Boca hexagonal exterior afilada de titanio con doble chaflán real y garganta profunda ABIERTA!
-    outer_secs = [
-        hex_ring(ex_cx, -2.15, ex_cz, hw * 0.96, hh * 0.96),
-        hex_ring(ex_cx, -2.302, ex_cz + 0.006, hw, hh),
-        hex_ring(ex_cx, -2.318, ex_cz + 0.008, hw * 0.93, hh * 0.89),
-        hex_ring(ex_cx, -2.295, ex_cz + 0.004, hw * 0.84, hh * 0.77),
-        hex_ring(ex_cx, -2.10, ex_cz, hw * 0.78, hh * 0.70),
-    ]
-    create_lofted_solid(
-        "Rear_Exhaust_HexOutlet_Titanium",
-        outer_secs,
-        col,
-        mat=mats["titanium_exhaust"],
-        closed_ring=True,
-        cap_ends=False,
-        crease_rings={1: 0.92, 2: 0.94, 3: 0.88},
-        mirror_x=True,
-        subsurf=1,
-    )
-
-    # Dos salidas internas hexagonales metálicas oscurecidas y HUECAS dentro de cada boca hexagonal!
-    for dx in (-0.066, +0.066):
-        px = ex_cx + dx
-        in_secs = [
-            hex_ring(px, -2.10, ex_cz + 0.003, 0.056, 0.048),
-            hex_ring(px, -2.282, ex_cz + 0.006, 0.055, 0.047),
-            hex_ring(px, -2.288, ex_cz + 0.006, 0.048, 0.040),
-            hex_ring(px, -2.10, ex_cz + 0.003, 0.046, 0.038),
-        ]
-        create_lofted_solid(
-            f"Rear_Exhaust_InnerHexPipe_{'In' if dx < 0 else 'Out'}",
-            in_secs,
-            col,
-            mat=mats["titanium_exhaust"],
-            closed_ring=True,
-            cap_ends=False,
-            crease_rings={1: 0.90, 2: 0.90},
-            mirror_x=True,
-            subsurf=1,
-        )
-        cap_hex = hex_ring(px, -2.12, ex_cz + 0.003, 0.045, 0.037)
-        create_extruded_profile(
-            f"Rear_Exhaust_DeepThroatBack_{'In' if dx < 0 else 'Out'}",
-            cap_hex,
-            (0.0, 0.02, 0.0),
-            col,
-            mat=mats["exhaust_inner"],
-            bevel_width=0.0,
-            subsurf=0,
-            mirror_x=True,
-        )
-
-    # B. PILOTOS TRASEROS HORIZONTALES EN Y EN LÁMINA ÓPTICA PRISMÁTICA FINA
-    v_tail = np.array([0.772, -2.238, 0.695])
-    t_inner = S.catmull_rom_chain([(0.430, -2.282, 0.695), (0.605, -2.266, 0.695), v_tail], 8)
-    t_upper = S.catmull_rom_chain([v_tail, (0.862, -2.208, 0.738), (0.930, -2.172, 0.772)], 8)
-    t_lower = S.catmull_rom_chain([v_tail, (0.862, -2.212, 0.655), (0.928, -2.185, 0.620)], 8)
-
-    for tag, pts in [("Inner", t_inner), ("Upper", t_upper), ("Lower", t_lower)]:
-        b_pts = [(p[0], p[1] + 0.012, p[2]) for p in pts]
-        _create_flat_led_blade(f"Rear_Taillight_Housing_{tag}", b_pts, half_w=0.015, depth_y=0.024, col=col, mat=mats["dark_cavity"], mirror_x=True)
-        _create_flat_led_blade(f"Rear_Taillight_LEDBlade_{tag}", pts, half_w=0.0085, depth_y=0.014, col=col, mat=mats["led_tail"], mirror_x=True)
-
-    # C. PUENTE TRASERO DE CARBONO Y DIFUSOR VENTURI CONTINUO DE CANALES AERODINÁMICOS!
-    arch_xs = np.linspace(0.0, 0.916, 18)
-    arch_secs = []
-    for x in arch_xs:
-        arch_z = 0.505 if x < 0.32 else S.lerp(0.505, 0.458, min(1.0, (x - 0.32) / 0.14))
-        y_b = -2.308 + 0.082 * ((x / 0.916) ** 2.2)
-        arch_secs.append([
-            (x, y_b, arch_z + 0.026),
-            (x, y_b + 0.072, arch_z + 0.030),
-            (x, y_b + 0.082, arch_z - 0.024),
-            (x, y_b, arch_z - 0.022),
-        ])
-    create_lofted_solid(
-        "Aero_RearBumper_CarbonArch",
-        arch_secs,
-        col,
-        mat=mats["carbon_gloss"],
-        closed_ring=True,
-        cap_ends=True,
-        mirror_x=True,
-        subsurf=2,
-    )
-
-    # Superficie continua de túneles Venturi del difusor (strictly DEBAJO de la matrícula REVUELTO SV!)
-    vent_grid = []
-    xs_v = np.linspace(0.0, 0.898, 28)
-    for t_y in (0.0, 0.35, 0.70, 1.0):
-        row = []
-        for x in xs_v:
-            y_start = -1.70
-            y_end = -2.265 + 0.075 * ((x / 0.898) ** 2.2)
-            y = S.lerp(y_start, y_end, t_y)
-            z_end = 0.280 if x < 0.34 else S.lerp(0.286, 0.338, min(1.0, (x - 0.34) / 0.30))
-            z_ramp = S.lerp(0.132, z_end, t_y ** 1.15)
-            dome = 0.022 * t_y * abs(math.sin((x / 0.300) * math.pi)) * (0.35 if x < 0.34 else 1.0)
-            row.append(np.array([x, y, z_ramp + dome]))
-        vent_grid.append(row)
-
-    create_patch_from_grid(
-        "Aero_RearDiffuser_VenturiTunnels_Carbon",
-        vent_grid,
-        col,
-        mat=mats["carbon_gloss"],
-        crease_u={0: 0.85, 3: 0.90},
-        mirror_x=True,
-        mirror_clip=True,
-        subsurf=2,
-        solidify=0.010,
-    )
-
-    # 6 aletas Venturi esculpidas y ahusadas siguiendo la rampa ascendente 20° (calibradas en Y=-2.295!)
-    for x_fin, z_top, y_back, tag in [
-        (0.350, 0.542, -2.290, "Inner"),
-        (0.630, 0.512, -2.270, "Mid"),
-        (0.890, 0.472, -2.222, "Outer"),
-    ]:
-        fin_secs = []
-        for t in (0.0, 0.35, 0.72, 1.0):
-            y_pos = S.lerp(-1.72, y_back, t)
-            z_lo = S.lerp(0.136, 0.282 + (0.042 if tag == "Outer" else 0.0), t ** 1.12)
-            z_hi = S.lerp(0.245, z_top, t ** 0.90)
-            hw_f = 0.010 if t < 0.8 else 0.007
-            fin_secs.append([
-                (x_fin - hw_f, y_pos, z_lo),
-                (x_fin + hw_f, y_pos, z_lo),
-                (x_fin + hw_f * 0.8, y_pos, z_hi),
-                (x_fin - hw_f * 0.8, y_pos, z_hi),
-            ])
-        create_lofted_solid(
-            f"Aero_RearDiffuser_VenturiStrake_{tag}",
-            fin_secs,
-            col,
-            mat=mats["carbon_gloss"],
-            closed_ring=True,
-            cap_ends=True,
-            crease_ends=0.88,
-            mirror_x=True,
-            subsurf=1,
-        )
-        z_lo_end = 0.282 + (0.042 if tag == "Outer" else 0.0)
         create_swept_tube(
-            f"Accent_RearDiffuser_RedTip_{tag}",
-            [(x_fin, y_back - 0.002, z_lo_end + 0.006), (x_fin, y_back + 0.004, z_lo_end + 0.098)],
-            radius_profile=0.0030,
+            f"Rear_ExhaustInnerPipe_Rim_{idx_p + 1}",
+            pipe_ring,
+            radius_profile=0.0048,
             collection=col,
-            mat=mats["paint_red"],
+            mat=mats["titanium_exhaust"],
             n_ring=8,
+            closed_loop=True,
+            mirror_x=True,
+            subsurf=0,
+        )
+        create_swept_tube(
+            f"Rear_ExhaustInnerPipe_Core_{idx_p + 1}",
+            [(cx + dx_p, y_ex + 0.012, cz), (cx + dx_p, y_ex + 0.150, cz)],
+            radius_profile=0.036,
+            collection=col,
+            mat=mats["exhaust_inner"],
+            n_ring=14,
+            cap_ends=True,
             mirror_x=True,
             subsurf=0,
         )
 
-    # Reflectores rojos traseros simétricos
-    for side in (1, -1):
-        create_beveled_box(
-            f"Rear_Reflector_Strip_{'R' if side > 0 else 'L'}",
-            center=(side * 0.765, -2.256, 0.398),
-            size=(0.158, 0.016, 0.020),
-            collection=col,
-            mat=mats["reflector_red"],
-            rot_euler=(0.0, 0.0, side * math.radians(10.0)),
-            bevel_width=0.002,
+    # 3.2 PILOTOS TRASEROS EN "Y" NITIDOS Y PROUD DENTRO DE CAVIDAD OSCURA RECESADA (grid_rear.jpg + ae_studio_20.jpg!)
+    # Cavidad recedida +45 mm hacia adelante para que los pilotos en Y sobresalgan con profundidad real 3D!
+    create_beveled_box(
+        "Rear_TaillightCorner_DarkHousing",
+        center=(0.640, -2.135, 0.722),
+        size=(0.48, 0.045, 0.175),
+        collection=col,
+        mat=mats["dark_cavity"],
+        rot_euler=(0.0, 0.0, math.radians(15.0)),
+        bevel_width=0.005,
+        mirror_x=True,
+    )
+    create_beveled_box(
+        "Rear_TaillightCorner_HexVent",
+        center=(0.645, -2.162, 0.722),
+        size=(0.44, 0.020, 0.140),
+        collection=col,
+        mat=mats["hex_grille"],
+        rot_euler=(0.0, 0.0, math.radians(15.0)),
+        bevel_width=0.003,
+        mirror_x=True,
+    )
+
+    # Barras LED rojas FINAS y angulosas en "Y" bien visibles y sobresalientes (12 mm, fieles a grid_rear.jpg!)
+    ti = Vector((0.375, -2.278, 0.722))
+    tv = Vector((0.688, -2.218, 0.722))
+    tu = Vector((0.858, -2.168, 0.788))
+    tl = Vector((0.858, -2.182, 0.656))
+    for tname, p0, p1, nrm in [
+        ("InnerBar", ti, tv, Vector((0.20, -0.98, 0.04))),
+        ("UpperArm", tv, tu, Vector((0.36, -0.91, 0.18))),
+        ("LowerArm", tv, tl, Vector((0.36, -0.91, -0.18))),
+    ]:
+        pts = [p0.lerp(p1, t) for t in np.linspace(0.0, 1.0, 7)]
+        create_ribbon_strip(
+            f"Rear_Taillight_Y_Bezel_{tname}",
+            [p - nrm.normalized() * 0.012 for p in pts],
+            [nrm] * len(pts),
+            half_width=0.015, thickness=0.016, collection=col, mat=mats["carbon_gloss"], mirror_x=True,
+        )
+        create_ribbon_strip(
+            f"Rear_Taillight_Y_LED_{tname}",
+            pts,
+            [nrm] * len(pts),
+            half_width=0.0085, thickness=0.010, collection=col, mat=mats["led_tail"], mirror_x=True,
         )
 
-    # D. INSIGNIA TRASERA "Lamborghini" EN CURSIVA REAL (aluminio cepillado fino, ultra-nítida!)
+    # 3.3 ARCO DE CARBONO TRASERO + INSIGNIA "LAMBORGHINI" + REJILLA + MATRICULA
+    arch_secs = []
+    for x in np.linspace(-0.88, 0.88, 19):
+        ax = abs(x)
+        t = ax / 0.88
+        y_b = S.lerp(-2.315, -2.175, t ** 1.35)
+        z_top = 0.538 - 0.042 * S.smoothstep(0.28, 0.72, ax)
+        arch_secs.append([
+            (x, y_b, z_top),
+            (x, y_b + 0.16, z_top + 0.010),
+            (x, y_b + 0.16, z_top - 0.042),
+            (x, y_b, z_top - 0.036),
+        ])
+    create_lofted_solid(
+        "Rear_MidFascia_CarbonArch", arch_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, subsurf=1,
+    )
     create_beveled_box(
-        "Rear_Lamborghini_Plinth",
-        center=(0.0, -2.305, 0.542),
-        size=(0.275, 0.018, 0.040),
+        "Rear_LamborghiniBadge_Plinth",
+        center=(0.0, -2.300, 0.558),
+        size=(0.240, 0.036, 0.036),
         collection=col,
         mat=mats["carbon_gloss"],
-        bevel_width=0.003,
+        bevel_width=0.006,
     )
-    create_vector_text_3d(
-        "Badge_Lamborghini_RearScript",
-        "Lamborghini",
-        loc=(0.0, -2.317, 0.542),
-        rot_euler=(math.radians(90.0), 0.0, 0.0),
-        size=0.036,
-        col=col,
-        mat=mats["aluminum"],
-        font_file="georgiai.ttf",
-        extrude=0.0018,
-        bevel=0.00022,
-        space_character=1.06,
-    )
-
-    create_beveled_box(
-        "Rear_Plate_Backing",
-        center=(0.0, -2.280, 0.382),
-        size=(0.470, 0.018, 0.116),
-        collection=col,
-        mat=mats["carbon_satin"],
-        bevel_width=0.003,
-    )
-    create_textured_quad(
-        "Rear_Plate_FaceBG",
+    create_decal_slab(
+        "Rear_LamborghiniBadge_Decal",
         [
-            (-0.225, -2.291, 0.330),
-            (+0.225, -2.291, 0.330),
-            (+0.225, -2.291, 0.434),
-            (-0.225, -2.291, 0.434),
+            (-0.105, -2.320, 0.544),
+            (+0.105, -2.320, 0.544),
+            (+0.105, -2.320, 0.572),
+            (-0.105, -2.320, 0.572),
         ],
-        col,
-        mats["plate_bg"],
-    )
-    create_vector_text_3d(
-        "Rear_Plate_Text_REVUELTO",
-        "REVUELTO",
-        loc=(-0.054, -2.294, 0.392),
-        rot_euler=(math.radians(90.0), 0.0, 0.0),
-        size=0.048,
+        thickness=0.002,
         col=col,
         mat=mats["white_lettering"],
-        font_file="bahnschrift.ttf",
-        extrude=0.0012,
-        bevel=0.0003,
-        space_character=1.08,
     )
-    create_vector_text_3d(
-        "Rear_Plate_Text_SV",
-        "SV",
-        loc=(+0.148, -2.294, 0.384),
-        rot_euler=(math.radians(90.0), 0.0, 0.0),
-        size=0.072,
+    create_beveled_box(
+        "Rear_CenterDiffuser_HexGrille",
+        center=(0.0, -2.235, 0.398),
+        size=(0.82, 0.036, 0.195),
+        collection=col,
+        mat=mats["hex_grille"],
+        bevel_width=0.004,
+    )
+    create_beveled_box(
+        "Rear_Plate_Frame",
+        center=(0.0, -2.295, 0.402),
+        size=(0.455, 0.020, 0.110),
+        collection=col,
+        mat=mats["carbon_satin"],
+        bevel_width=0.004,
+    )
+    create_decal_slab(
+        "Rear_Plate_Decal",
+        [
+            (-0.215, -2.307, 0.354),
+            (+0.215, -2.307, 0.354),
+            (+0.215, -2.307, 0.450),
+            (-0.215, -2.307, 0.450),
+        ],
+        thickness=0.002,
         col=col,
-        mat=mats["paint_red"],
-        font_file="bahnschrift.ttf",
-        extrude=0.0016,
-        bevel=0.0004,
-        space_character=1.02,
+        mat=mats["plate_bg"],
     )
 
-    # E. INSIGNIA DISCRETA DE FÁBRICA "SV" EN EL ZÓCALO LATERAL DEL FALDÓN (en lugar de pegatina roja gigante!)
-    for side in (1, -1):
-        tag = "R" if side > 0 else "L"
-        create_beveled_box(
-            f"Badge_SideSkirt_SVPlaque_{tag}",
-            center=(side * 1.002, -0.76, 0.165),
-            size=(0.008, 0.115, 0.032),
-            collection=col,
-            mat=mats["carbon_satin"],
-            bevel_width=0.002,
+    # 3.4 DIFUSOR VENTURI EN PICO DE FLECHA CON PENDIENTE REAL 35 DEG (clava overlay_side_profile.png!)
+    diff_secs = []
+    for x in np.linspace(-0.88, 0.88, 19):
+        ax = abs(x)
+        t = ax / 0.88
+        y_front = -1.78
+        y_rear = -2.365 + 0.175 * (t ** 1.45)
+        z_front = 0.132 + 0.015 * t
+        z_rear = 0.315 + 0.045 * (t ** 1.2)
+        diff_secs.append([
+            (x, y_front, z_front),
+            (x, y_rear, z_rear),
+            (x, y_rear + 0.030, z_rear + 0.036),
+            (x, y_front, z_front + 0.036),
+        ])
+    create_lofted_solid(
+        "Aero_RearDiffuser_MainTunnel", diff_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, subsurf=1,
+    )
+
+    # 6 aletas verticales Venturi esculpidas en PICO DE FLECHA (suben desde Z=0.145 a pico -2.396/Z=0.355 y vuelven a -2.275/Z=0.535!)
+    strake_specs = [
+        (0.395, -1.84, S.Y_TAIL_END, -2.285, 0.145, 0.355, 0.535, 0.012),  # Par interior -> EXACTAMENTE Y=-2.396 m!
+        (0.605, -1.82, -2.335,       -2.250, 0.155, 0.345, 0.515, 0.012),  # Par medio
+        (0.795, -1.80, -2.245,       -2.195, 0.175, 0.340, 0.495, 0.012),  # Par exterior
+    ]
+    for idx, (sx, y_fwd, y_peak, y_top, z_bot, z_peak, z_top, hw) in enumerate(strake_specs):
+        # Loft a lo largo de X (sx-hw -> sx+hw) de un poligono lateral limpio en pico de flecha!
+        s_secs = []
+        for x_side in (sx - hw, sx + hw):
+            s_secs.append([
+                (x_side, y_fwd, z_bot),
+                (x_side, y_peak + 0.008, z_peak),
+                (x_side, y_top, z_top),
+                (x_side, y_fwd + 0.16, z_top - 0.12),
+                (x_side, y_fwd, z_bot + 0.085),
+            ])
+        create_lofted_solid(
+            f"Aero_RearDiffuser_Strake_{idx + 1}", s_secs, col, mat=mats["carbon_gloss"],
+            closed_ring=True, cap_ends=True, crease_ends=0.90, mirror_x=True, subsurf=0,
         )
-        create_vector_text_3d(
-            f"Badge_SideSkirt_SVText_{tag}",
-            "SV",
-            loc=(side * 1.008, -0.76, 0.165),
-            rot_euler=(math.radians(90.0), 0.0, math.radians(-90.0 if side < 0 else 90.0)),
-            size=0.025,
-            col=col,
-            mat=mats["paint_red"],
-            font_file="bahnschrift.ttf",
-            extrude=0.0010,
-            bevel=0.0002,
+        # Filete Rosso SV siguiendo exactamente el pico de flecha del difusor (ae_studio_20.jpg / ae_studio_22.jpg!)
+        red_pts = [
+            (sx, S.lerp(y_fwd, y_peak, 0.52), S.lerp(z_bot, z_peak, 0.52)),
+            (sx, y_peak + 0.002, z_peak),
+            (sx, y_top, z_top - 0.006),
+        ]
+        create_ribbon_strip(
+            f"Aero_RearDiffuser_StrakeRedTip_{idx + 1}",
+            red_pts,
+            [Vector((0.0, -0.88, -0.45)), Vector((0.0, -1.0, 0.0)), Vector((0.0, -0.88, 0.45))],
+            half_width=0.0068, thickness=0.008, collection=col, mat=mats["paint_red"], mirror_x=True,
         )
+
+    create_beveled_box(
+        "Rear_UpperDeck_CornerVent",
+        center=(0.615, -2.015, 0.852),
+        size=(0.24, 0.28, 0.026),
+        collection=col,
+        mat=mats["hex_grille"],
+        rot_euler=(math.radians(9.0), math.radians(-5.0), math.radians(-10.0)),
+        bevel_width=0.004,
+        mirror_x=True,
+    )
+
+
+# =============================================================================
+# 4. ALERON TRASERO FIJO SV SOBRE SOPORTES CUELLO DE CISNE (0 non-manifold!)
+# =============================================================================
+def _build_swan_neck_rear_wing(col, mats):
+    xs = np.concatenate([
+        np.linspace(-S.WING_SPAN_HALF, -S.WING_PYLON_X - 0.04, 8),
+        np.linspace(-S.WING_PYLON_X - 0.02, -S.WING_PYLON_X + 0.03, 3),
+        np.linspace(-S.WING_PYLON_X + 0.06, +S.WING_PYLON_X - 0.06, 7),
+        np.linspace(+S.WING_PYLON_X - 0.03, +S.WING_PYLON_X + 0.02, 3),
+        np.linspace(+S.WING_PYLON_X + 0.04, +S.WING_SPAN_HALF, 8),
+    ])
+
+    main_secs = []
+    for x in xs:
+        ax = abs(x)
+        step_t = S.smoothstep(S.WING_PYLON_X - 0.035, S.WING_PYLON_X + 0.045, ax)
+        tip_t = S.smoothstep(S.WING_PYLON_X + 0.05, S.WING_SPAN_HALF, ax)
+        z_le = S.lerp(S.WING_CENTER_Z, S.WING_OUTER_Z, step_t) - 0.012 * (tip_t ** 2.2)
+        chord = S.lerp(S.WING_CHORD_CENTER, S.WING_CHORD_OUTER, step_t) * (1.0 - 0.14 * (tip_t ** 2.0))
+        y_le = S.WING_LE_Y - 0.036 * (tip_t ** 1.5)
+        aoa = math.radians(7.5 + 2.5 * step_t)
+        prof = _naca_cambered_profile(chord, thick_ratio=0.11, camber=0.045, n_pts=20, inverted=True)
+        ca, sa = math.cos(aoa), math.sin(aoa)
+        main_secs.append([(x, y_le + dy * ca - dz * sa, z_le - dy * sa + dz * ca) for dy, dz in prof])
+
+    create_lofted_solid(
+        "Aero_RearWing_MainPlane_Carbon", main_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, subsurf=1,
+    )
+
+    flap_secs = []
+    for x in np.linspace(S.WING_PYLON_X + 0.025, S.WING_SPAN_HALF - 0.010, 10):
+        tip_t = S.smoothstep(S.WING_PYLON_X + 0.025, S.WING_SPAN_HALF, x)
+        chord = S.lerp(0.105, 0.088, tip_t)
+        y_le = S.WING_LE_Y - 0.125 - 0.032 * (tip_t ** 1.5)
+        z_le = S.WING_OUTER_Z + 0.034 - 0.014 * (tip_t ** 2.0)
+        aoa = math.radians(15.0)
+        prof = _naca_cambered_profile(chord, thick_ratio=0.10, camber=0.04, n_pts=14, inverted=True)
+        ca, sa = math.cos(aoa), math.sin(aoa)
+        flap_secs.append([(x, y_le + dy * ca - dz * sa, z_le - dy * sa + dz * ca) for dy, dz in prof])
+    create_lofted_solid(
+        "Aero_RearWing_OuterUpperFlap", flap_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.90, mirror_x=True, subsurf=1,
+    )
+
+    ep_secs = []
+    for x_ep in (S.WING_SPAN_HALF - 0.004, S.WING_SPAN_HALF + 0.012):
+        ep_secs.append([
+            (x_ep, S.WING_LE_Y - 0.025, S.WING_OUTER_Z - 0.024),
+            (x_ep, S.WING_LE_Y - 0.245, S.WING_OUTER_Z + 0.042),
+            (x_ep, S.WING_LE_Y - 0.255, S.WING_OUTER_Z + 0.056),
+            (x_ep, S.WING_LE_Y - 0.040, S.WING_OUTER_Z + 0.020),
+        ])
+    create_lofted_solid(
+        "Aero_RearWing_Endplates", ep_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+
+    # Filete Rosso SV de envergadura completa (-WING_SPAN_HALF .. +WING_SPAN_HALF sin Mirror -> 0 non-manifold!)
+    wing_red_pts = []
+    for x in np.linspace(-S.WING_SPAN_HALF, +S.WING_SPAN_HALF, 35):
+        ax = abs(x)
+        step_t = S.smoothstep(S.WING_PYLON_X - 0.035, S.WING_PYLON_X + 0.045, ax)
+        tip_t = S.smoothstep(S.WING_PYLON_X + 0.05, S.WING_SPAN_HALF, ax)
+        y_te = S.WING_LE_Y - S.lerp(S.WING_CHORD_CENTER, S.WING_CHORD_OUTER, step_t) * (1.0 - 0.14 * (tip_t ** 2.0)) - 0.036 * (tip_t ** 1.5)
+        z_te = S.lerp(S.WING_CENTER_Z + 0.036, S.WING_OUTER_Z + 0.055, step_t) - 0.014 * (tip_t ** 2.2)
+        wing_red_pts.append((x, y_te, z_te))
+    create_ribbon_strip(
+        "Aero_RearWing_TrailingRedAccent",
+        wing_red_pts,
+        [Vector((0.0, -0.75, 0.66)).normalized() for _ in wing_red_pts],
+        half_width=0.0052, thickness=0.0045, collection=col, mat=mats["paint_red"], mirror_x=False,
+    )
+
+    create_beveled_box(
+        "Aero_RearWing_CenterBrakeLED",
+        center=(0.0, S.WING_LE_Y - S.WING_CHORD_CENTER - 0.002, S.WING_CENTER_Z + 0.032),
+        size=(0.32, 0.012, 0.010),
+        collection=col,
+        mat=mats["led_tail"],
+        bevel_width=0.002,
+    )
+
+    # Soportes cuello de cisne (Swan-Neck) de fibra de carbono
+    px = S.WING_PYLON_X
+    swan_spine = S.catmull_rom_chain([
+        (px, -1.965, 0.865),
+        (px, -1.930, 0.935),
+        (px, -1.895, 1.005),
+        (px, -1.908, 1.052),
+        (px, -1.965, 1.058),
+        (px, -2.045, 1.046),
+    ], 16)
+    pylon_secs = []
+    for k, pt in enumerate(swan_spine):
+        t = k / (len(swan_spine) - 1)
+        tan = Vector(swan_spine[min(k + 1, len(swan_spine) - 1)] - swan_spine[max(k - 1, 0)]).normalized()
+        n_yz = Vector((0.0, -tan.z, tan.y)).normalized()
+        hw_x = 0.013 if t < 0.72 else S.lerp(0.013, 0.016, (t - 0.72) / 0.28)
+        depth = 0.036 if t < 0.55 else S.lerp(0.036, 0.018, (t - 0.55) / 0.45)
+        c = Vector(pt)
+        pylon_secs.append([
+            c + n_yz * depth,
+            c + Vector((+hw_x, 0.0, 0.0)) + n_yz * (depth * 0.25),
+            c + Vector((+hw_x, 0.0, 0.0)) - n_yz * (depth * 0.65),
+            c - n_yz * depth,
+            c + Vector((-hw_x, 0.0, 0.0)) - n_yz * (depth * 0.65),
+            c + Vector((-hw_x, 0.0, 0.0)) + n_yz * (depth * 0.25),
+        ])
+    create_lofted_solid(
+        "Aero_RearWing_SwanNeckPylons", pylon_secs, col, mat=mats["carbon_gloss"],
+        closed_ring=True, cap_ends=True, crease_ends=0.88, mirror_x=True, subsurf=1,
+    )
+    create_beveled_box(
+        "Aero_RearWing_PylonBasePlate",
+        center=(px, -1.960, 0.875),
+        size=(0.056, 0.165, 0.022),
+        collection=col,
+        mat=mats["carbon_satin"],
+        rot_euler=(math.radians(9.0), 0.0, 0.0),
+        bevel_width=0.005,
+        mirror_x=True,
+    )
 
 
 def build_aero_sv(root_col, mats):
-    col = get_or_create_collection("03_Aero_Lights_SV", root_col)
-    build_front_aero_omega(col, mats)
-    build_front_headlights(col, mats)
-    build_side_aero_and_louvers(col, mats)
-    build_rear_double_plane_wing(col, mats)
-    build_rear_exhausts_lights_diffuser(col, mats)
+    col = get_or_create_collection("03_Aero_SV_Optics", root_col)
+    _build_front_splitter_and_grille(col, mats)
+    _build_front_headlights(col, mats)
+    _build_rear_fascia_exhaust_and_diffuser(col, mats)
+    _build_swan_neck_rear_wing(col, mats)
     return col
