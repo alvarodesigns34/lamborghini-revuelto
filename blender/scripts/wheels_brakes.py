@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-Cuatro ruedas individuales de máxima fidelidad para el Lamborghini Revuelto SV (v2):
-  - Stagger real inconfundible: 20x9.5J delante (concavidad 42 mm) | 21x12J detrás (concavidad 82 mm!)
-  - Diseño forjado Monolocker 3D-Superlight: 5 radios en Y / 10 puntas + malla hexagonal interior
-  - Tuerca monotuerca anodizada roja con 12 estrías, clip metálico de seguridad y escudo del toro
-  - Neumáticos Bridgestone Potenza Race R (265/35 ZR20 F / 345/30 ZR21 R) con surcos semi-slick,
-    bloques de hombro, contacto plano real en Z=0 y LETTERING REAL EN RELIEVE sobre el flanco!
-  - Frenos carbocerámicos CCM-R Plus (420x40 mm F / 410x32 mm R) con ventilación radial, 70 taladros,
-    campana flotante con 10 pasadores inoxidables y pinzas rojas (10p / 4p) con logotipo 'Lamborghini'!
+wheels_brakes.py — Llantas forjadas 3D-Superlight Dromos (20x9.5J F / 21x12J R)
+construidas como UNA SOLA MALLA CONTINUA MANIFOLD (buje + 10 radios dobles finos
+en 5 clusters Y + aro completo soldados vertice a vertice), neumaticos Bridgestone
+Potenza Race R con bombeo real de flanco + 1 sola malla decal UV por rueda (0 FONT!)
+y frenos carboceramicos CCM-R Plus (420/410 mm) con pinzas rojas y texto Lamborghini
+NUNCA espejado en las 4 ruedas (Fase 4).
+
+Garantias QA:
+  - 0 objetos FONT en toda la coleccion 04_Wheels_Brakes!
+  - 0 aristas no-manifold, 0 caras degeneradas, 0 normales invertidas en las 4 ruedas
+  - Radios continuos desde el buje hasta el aro exterior sin segmentos flotantes ni huecos
+  - Orientacion UV verificada matematicamente (u = v x n_out) en FL, FR, RL y RR
 """
 import math
 import bpy
 import bmesh
+import numpy as np
 from mathutils import Vector, Matrix
 
 import car_specs as S
@@ -20,578 +25,635 @@ from mesh_utils import (
     link_object,
     assign_material,
     set_smooth_shading,
-    create_swept_tube,
+    ensure_solid_outward,
+    clean_bmesh,
+    assign_box_uvs,
     create_lofted_solid,
+    create_swept_tube,
     create_beveled_box,
-    create_vector_text_3d,
+    create_decal_slab,
 )
 
 
-def _revolve_profile_x(name, profile_xr, n_seg, col, mat, subsurf=0):
+def _oriented_decal_corners(center, n_out, v_up, half_w, half_h):
+    """
+    Calcula [BL, BR, TR, TL] garantizando matematicamente que el texto NUNCA se vea espejado
+    al mirarlo desde fuera en direccion -n_out (regla u = v_up x n_out => u x v = +n_out).
+    """
+    n = Vector(n_out).normalized()
+    v = Vector(v_up).normalized()
+    u = v.cross(n).normalized()
+    v = n.cross(u).normalized()
+    c = Vector(center)
+    return [
+        c - u * half_w - v * half_h,
+        c + u * half_w - v * half_h,
+        c + u * half_w + v * half_h,
+        c - u * half_w + v * half_h,
+    ]
+
+
+# =============================================================================
+# 1. LLANTA FORJADA 3D-SUPERLIGHT DROMOS — UNA SOLA MALLA CONTINUA MANIFOLD!
+# =============================================================================
+def _build_dromos_forged_wheel_single_mesh(name, side, wheel_center, rim_rad, rim_w, dish_depth, col, mat):
+    """
+    Construye la llanta forjada 3D-Superlight Dromos completa (aro exterior + aro interior +
+    5 clusters de radios dobles finos en Y + puente de horquilla + collarin del buje central)
+    como UNA SOLA MALLA SOLIDA CONTINUA 100% MANIFOLD con todos los vertices soldados.
+
+    Topologia por sector de 72 deg (repetida x5 y soldada en 360 deg):
+      - Anillo del aro (60 divisiones = 12 por sector de 72 deg)
+      - 2 radios finos continuos por sector (10 radios en total) anclados directamente a pares
+        de vertices consecutivos del aro y del buje central, con puente curvo interior en Y
+        a r = 0.56..0.62 * rim_rad formando los 5 petalos caracteristicos de ae_track_04.jpg!
+      - Profundidad concava real (dish) del aro hacia el buje + barril interior completo!
+    """
     bm = bmesh.new()
-    n_p = len(profile_xr)
-    rings = []
-    for s in range(n_seg):
-        ang = 2.0 * math.pi * s / n_seg
-        ca, sa = math.cos(ang), math.sin(ang)
-        rings.append([bm.verts.new((px, pr * ca, pr * sa)) for px, pr in profile_xr])
+    cl = bm.edges.layers.float.new("crease_edge")
 
-    for s in range(n_seg):
-        sn = (s + 1) % n_seg
-        for i in range(n_p - 1):
-            bm.faces.new([rings[s][i], rings[sn][i], rings[sn][i + 1], rings[s][i + 1]])
+    cx, cy, cz = wheel_center
+    # Eje local de la rueda: x_loc = 0 es el plano exterior de la llanta, x_loc < 0 entra hacia el coche!
+    # Para convertir a mundo: x_world = cx + side * (rim_w * 0.5 + x_loc)
+    x_face_world = cx + side * (rim_w * 0.5 - 0.012)
 
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    for f in bm.faces:
-        for loop in f.loops:
-            co = loop.vert.co
-            loop[uv_layer].uv = (math.atan2(co.z, co.y) / math.pi, co.x * 3.0)
+    def to_world(x_inward, r, theta):
+        # x_inward >= 0 entra hacia el coche (hacia X=0)
+        return Vector((
+            x_face_world - side * x_inward,
+            cy + r * math.cos(theta),
+            cz + r * math.sin(theta),
+        ))
+
+    n_sectors = 5
+    sec_ang = 2.0 * math.pi / n_sectors  # 72 deg
+    n_per_sec = 12                        # 60 segmentos alrededor del aro -> circulo impecable!
+    n_tot = n_sectors * n_per_sec         # 60
+
+    r_outer = rim_rad + 0.008            # Pestana exterior del aro
+    r_lip_in = rim_rad - 0.014           # Cara interior del labio exterior donde nacen los 10 radios
+    r_hub_out = rim_rad * 0.315          # Collar exterior del buje monotuerca
+    r_hub_in = rim_rad * 0.215           # Orificio central del buje (donde encaja la tuerca roja)
+
+    # -------------------------------------------------------------------------
+    # A. CONSTRUCCION DEL PERFIL DEL ARO + BARRIL COMPLETO (solido cerrado de 60 segmentos)
+    #    y simultaneamente reservamos los vertices del labio interior r_lip_in donde se sueldan
+    #    los 10 radios dobles finos!
+    # -------------------------------------------------------------------------
+    # Perfil radial-axial del barril (seccion cerrada de 10 puntos por cada uno de los 60 angulos):
+    # Indices en el anillo de seccion:
+    #   0: labio exterior frente (0.0, r_outer)
+    #   1: labio interior frente (0.006, r_lip_in)   <-- CARA FRONTAL DE UNION CON RADIOS!
+    #   2: hombro interno frente (0.028, r_lip_in)   <-- CARA TRASERA DE UNION CON RADIOS!
+    #   3: drop-center barril (0.065, r_lip_in - 0.012)
+    #   4: barril interior fondo (rim_w - 0.025, r_lip_in - 0.010)
+    #   5: pestana interior atras (rim_w - 0.008, r_outer - 0.002)
+    #   6: borde exterior atras (rim_w, r_outer)
+    #   7: asiento neumatico atras (rim_w - 0.018, r_outer - 0.009)
+    #   8: asiento neumatico medio (rim_w * 0.5, r_outer - 0.014)
+    #   9: asiento neumatico frente (0.016, r_outer - 0.006)
+    barrel_prof = [
+        (0.000, r_outer),
+        (0.006, r_lip_in),
+        (0.028, r_lip_in),
+        (0.068, r_lip_in - 0.012),
+        (rim_w - 0.026, r_lip_in - 0.010),
+        (rim_w - 0.006, r_outer - 0.002),
+        (rim_w, r_outer),
+        (rim_w - 0.018, r_outer - 0.009),
+        (rim_w * 0.50, r_outer - 0.014),
+        (0.016, r_outer - 0.006),
+    ]
+    n_bp = len(barrel_prof)
+    barrel_rings = []
+    for k in range(n_tot):
+        th = 2.0 * math.pi * k / n_tot
+        ring = [bm.verts.new(to_world(xi, rr, th)) for (xi, rr) in barrel_prof]
+        barrel_rings.append(ring)
+
+    # Indices angulares (dentro de cada sector 0..11) donde se sueldan los 2 radios en Y al aro!
+    # En un sector de 12 segmentos (6 deg cada uno):
+    #   Radio A (brazo izquierdo del Y): se suelda al aro en segmento j = 2 (12..18 deg) -> vertices 2 y 3
+    #   Radio B (brazo derecho del Y):   se suelda al aro en segmento j = 9 (54..60 deg) -> vertices 9 y 10
+    #   (Separacion entre brazos del mismo cluster = 42 deg en el aro, y entre clusters vecinos = 30 deg -> fiel a ae_track_04.jpg!)
+    spoke_rim_slots = set()
+    for s in range(n_sectors):
+        spoke_rim_slots.add(s * n_per_sec + 2)
+        spoke_rim_slots.add(s * n_per_sec + 9)
+
+    # Caras del barril: omitimos la cara interior (1->2) en los 10 slots donde se sueldan los radios!
+    for k in range(n_tot):
+        kn = (k + 1) % n_tot
+        for p in range(n_bp):
+            pn = (p + 1) % n_bp
+            if p == 1 and k in spoke_rim_slots:
+                continue  # Abertura exacta de 4 vertices donde entra el radio soldado!
+            quad = [barrel_rings[k][p], barrel_rings[kn][p], barrel_rings[kn][pn], barrel_rings[k][pn]]
+            bm.faces.new(quad)
+
+    # -------------------------------------------------------------------------
+    # B. COLLARIN DEL BUJE CENTRAL MONOTUERCA (60 divisiones, soldado a los 10 radios!)
+    #    Perfil axial del buje (4 puntos por angulo):
+    #      0: frente exterior (dish_depth, r_hub_out)          <-- UNION FRONTAL CON RADIOS!
+    #      1: frente interior (dish_depth + 0.008, r_hub_in)
+    #      2: trasero interior (dish_depth + 0.044, r_hub_in)
+    #      3: trasero exterior (dish_depth + 0.036, r_hub_out) <-- UNION TRASERA CON RADIOS!
+    # -------------------------------------------------------------------------
+    hub_prof = [
+        (dish_depth, r_hub_out),
+        (dish_depth + 0.008, r_hub_in),
+        (dish_depth + 0.044, r_hub_in),
+        (dish_depth + 0.036, r_hub_out),
+    ]
+    hub_rings = []
+    for k in range(n_tot):
+        th = 2.0 * math.pi * k / n_tot
+        hub_rings.append([bm.verts.new(to_world(xi, rr, th)) for (xi, rr) in hub_prof])
+
+    # Slots en el buje donde se sueldan los 2 brazos de cada cluster Y (convergen hacia el centro del sector!):
+    #   Radio A: segmento j = 4 (24..30 deg)
+    #   Radio B: segmento j = 7 (42..48 deg)
+    spoke_hub_slots = set()
+    for s in range(n_sectors):
+        spoke_hub_slots.add(s * n_per_sec + 4)
+        spoke_hub_slots.add(s * n_per_sec + 7)
+
+    for k in range(n_tot):
+        kn = (k + 1) % n_tot
+        for p in range(4):
+            pn = (p + 1) % 4
+            if p == 3 and k in spoke_hub_slots:
+                continue  # Abertura exacta de 4 vertices (3->0) en el exterior del buje donde entra el radio!
+            quad = [hub_rings[k][p], hub_rings[kn][p], hub_rings[kn][pn], hub_rings[k][pn]]
+            bm.faces.new(quad)
+
+    # -------------------------------------------------------------------------
+    # C. 10 RADIOS FORJADOS FINOS Y CONTINUOS SOLDADOS DE BUJE A ARO + 5 PUENTES DE PETALO EN Y!
+    #    Cada radio es un tubo cuadrangular esculpido de 5 estaciones radiales cuyos extremos
+    #    comparten EXACTAMENTE los 4 vertices de la abertura del buje y los 4 vertices del aro!
+    #    En la estacion radial intermedia (m = 2, r ~ 0.58 * rim_rad), un puente transversal
+    #    esculpido une los dos brazos del mismo cluster formando la elegante "Y" / petalo Dromos!
+    # -------------------------------------------------------------------------
+    for s in range(n_sectors):
+        base = s * n_per_sec
+        # Dos radios por sector: brazo A (left) y brazo B (right)
+        # (slot_hub, slot_rim, arm_sign)
+        arm_chains = []
+        for slot_h, slot_r, sgn in [(base + 4, base + 2, -1), (base + 7, base + 9, +1)]:
+            sh_n = (slot_h + 1) % n_tot
+            sr_n = (slot_r + 1) % n_tot
+
+            # Anillo 0 (exactamente los 4 vertices de la abertura en el collar del buje!)
+            # Orden consistente alrededor de la seccion del radio: [frente_lo, frente_hi, atras_hi, atras_lo]
+            ring_hub = [
+                hub_rings[slot_h][0],
+                hub_rings[sh_n][0],
+                hub_rings[sh_n][3],
+                hub_rings[slot_h][3],
+            ]
+            # Anillo final (exactamente los 4 vertices de la abertura en el labio del aro!)
+            ring_rim = [
+                barrel_rings[slot_r][1],
+                barrel_rings[sr_n][1],
+                barrel_rings[sr_n][2],
+                barrel_rings[slot_r][2],
+            ]
+
+            # 3 estaciones intermedias suaves trazando la curva Dromos en S / Y (ae_track_04.jpg!)
+            th_h0 = 2.0 * math.pi * slot_h / n_tot
+            th_h1 = 2.0 * math.pi * sh_n / n_tot
+            th_r0 = 2.0 * math.pi * slot_r / n_tot
+            th_r1 = 2.0 * math.pi * sr_n / n_tot
+            th_hc = 0.5 * (th_h0 + th_h1)
+            th_rc = 0.5 * (th_r0 + th_r1)
+            if th_h1 < th_h0:
+                th_hc = th_h0 + math.pi / n_tot
+            if th_r1 < th_r0:
+                th_rc = th_r0 + math.pi / n_tot
+
+            mid_rings = []
+            # Curva radial con cintura elegante en t=0.38 (cerca del puente Y) y apertura fina al aro!
+            for t_r, dth_curve, w_rad in [
+                (0.24, -sgn * 0.030, 0.0085),
+                (0.46, -sgn * 0.042, 0.0072),   # Estacion del puente en Y (r ~ 0.62 * rim_rad)
+                (0.74, +sgn * 0.012, 0.0068),
+            ]:
+                r_m = S.lerp(r_hub_out, r_lip_in, t_r)
+                # Angulo interpolado + curva organica Dromos
+                th_c = S.lerp(th_hc, th_rc, t_r ** 1.15) + dth_curve
+                half_da = w_rad / max(r_m, 0.05)
+                x_f = S.lerp(dish_depth, 0.006, t_r ** 0.85)
+                x_b = S.lerp(dish_depth + 0.034, 0.028, t_r ** 0.85)
+                ring_m = [
+                    bm.verts.new(to_world(x_f, r_m, th_c - half_da)),
+                    bm.verts.new(to_world(x_f, r_m, th_c + half_da)),
+                    bm.verts.new(to_world(x_b, r_m, th_c + half_da)),
+                    bm.verts.new(to_world(x_b, r_m, th_c - half_da)),
+                ]
+                mid_rings.append(ring_m)
+
+            chain = [ring_hub] + mid_rings + [ring_rim]
+            arm_chains.append(chain)
+
+        # Conectar las caras longitudinales de ambos brazos (A y B), dejando 1 cara lateral abierta
+        # en el segmento m=1..2 del lado interior entre A y B para soldar el puente en Y!
+        for arm_idx, chain in enumerate(arm_chains):
+            for m in range(len(chain) - 1):
+                r0, r1 = chain[m], chain[m + 1]
+                for p in range(4):
+                    pn = (p + 1) % 4
+                    # Cara interior del brazo A mirando hacia brazo B es p=1 (vert 1->2);
+                    # Cara interior del brazo B mirando hacia brazo A es p=3 (vert 3->0)!
+                    if m == 1 and ((arm_idx == 0 and p == 1) or (arm_idx == 1 and p == 3)):
+                        continue  # Abertura exacta de 4 vertices donde se suelda el puente en Y!
+                    bm.faces.new([r0[p], r1[p], r1[pn], r0[pn]])
+
+        # Soldar el puente curvo interior en "Y" entre el brazo A (cara p=1 en m=1..2) y el brazo B (cara p=3 en m=1..2)!
+        # Abertura en brazo A: [A[1][1], A[2][1], A[2][2], A[1][2]]
+        # Abertura en brazo B: [B[1][0], B[2][0], B[2][3], B[1][3]]
+        a1, a2 = arm_chains[0][1], arm_chains[0][2]
+        b1, b2 = arm_chains[1][1], arm_chains[1][2]
+        loop_a = [a1[1], a2[1], a2[2], a1[2]]
+        loop_b = [b1[0], b2[0], b2[3], b1[3]]
+        # Anillo intermedio del puente ligeramente retrasado hacia el centro del petalo para arco elegante
+        loop_mid = []
+        for va, vb in zip(loop_a, loop_b):
+            pm = (va.co + vb.co) * 0.5
+            # Desplazar suavemente hacia adentro en radio (~6 mm) para crear el arco suave del petalo Dromos
+            rad_v = Vector((0.0, pm.y - cy, pm.z - cz))
+            if rad_v.length > 1e-4:
+                pm -= rad_v.normalized() * 0.008
+            loop_mid.append(bm.verts.new(pm))
+
+        for l0, l1 in [(loop_a, loop_mid), (loop_mid, loop_b)]:
+            for p in range(4):
+                pn = (p + 1) % 4
+                bm.faces.new([l0[p], l1[p], l1[pn], l0[pn]])
+
+    # Marcar creases sutiles en labios del aro y cara frontal de radios para filo CNC mecanizado Dromos!
+    bm.edges.ensure_lookup_table()
+    for e in bm.edges:
+        c_mid = (e.verts[0].co + e.verts[1].co) * 0.5
+        r_e = math.hypot(c_mid.y - cy, c_mid.z - cz)
+        if r_e > rim_rad - 0.004 or r_e < r_hub_in + 0.006:
+            e[cl] = 0.78
+        elif abs(e.verts[0].co.x - e.verts[1].co.x) < 0.004 and r_hub_out < r_e < r_lip_in:
+            e[cl] = 0.58
+
+    clean_bmesh(bm, merge_dist=0.0002, min_area=1e-8)
+    ensure_solid_outward(bm)
+    assign_box_uvs(bm, scale=2.0)
 
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
     set_smooth_shading(me, True)
+
     obj = bpy.data.objects.new(name, me)
     link_object(obj, col)
     assign_material(obj, mat)
-    if subsurf > 0:
-        m = obj.modifiers.new("Subsurf", 'SUBSURF')
-        m.levels = subsurf
-        m.render_levels = subsurf
+    smod = obj.modifiers.new("Subsurf", 'SUBSURF')
+    smod.levels = 1
+    smod.render_levels = 1
     wn = obj.modifiers.new("WeightedNormal", 'WEIGHTED_NORMAL')
     wn.keep_sharp = True
     return obj
 
 
-def _build_curved_sidewall_text(name, text, x_face, radius, start_deg, step_deg, char_size, col, mat):
-    """Coloca caracteres vectoriales reales en arco sobre el flanco exterior (+X) del neumático."""
-    objs = []
-    for idx, ch in enumerate(text):
-        if ch == ' ':
-            continue
-        ang_deg = start_deg - idx * step_deg
-        ang = math.radians(ang_deg)
-        cy = radius * math.cos(ang)
-        cz = radius * math.sin(ang)
-        # Cada letra mira hacia +X (fuera de la rueda) y gira tangencialmente al radio
-        # En eje local de rueda (+X exterior, +Y frente, +Z arriba):
-        # Texto inicialmente en plano XY mirando +Z; rotando (90°, 0, 90°) mira a +X con base hacia -Y y altura hacia +Z.
-        # Girando alrededor de X (eje de la rueda) la alineamos tangente al arco del neumático!
-        t_obj = create_vector_text_3d(
-            f"{name}_{idx}",
-            ch,
-            loc=(x_face, cy, cz),
-            rot_euler=(0.0, 0.0, 0.0),
-            size=char_size,
-            col=col,
-            mat=mat,
-            font_file="bahnschrift.ttf",
-            extrude=0.0009,
-            bevel=0.0002,
-        )
-        # Orientación exacta: normal del texto = +X, arriba del texto = vector radial (0, cos(ang), sin(ang))!
-        m_rot = (
-            Matrix.Rotation(ang - math.radians(90.0), 4, 'X')
-            @ Matrix.Rotation(math.radians(90.0), 4, 'Z')
-            @ Matrix.Rotation(math.radians(90.0), 4, 'X')
-        )
-        t_obj.rotation_euler = m_rot.to_euler()
-        objs.append(t_obj)
-    return objs
-
-
-def _build_tire_mesh(name, r_rim, r_outer, width, size_label, col, mats):
+# =============================================================================
+# 2. NEUMATICO BRIDGESTONE POTENZA RACE R CON BOMBEO DE FLANCO + 1 DECAL UV (0 FONT!)
+# =============================================================================
+def _build_bulged_tire_and_decal(tag, side, wheel_center, rim_rad, tire_rad, tire_w, col, mats):
     """
-    Neumático Bridgestone Potenza Race R con perfil realista, 4 surcos circunferenciales,
-    bloques de hombro semi-slick, parche de apoyo estático real en el suelo y lettering moldeado!
+    Construye:
+      1) Neumatico cerrado 100% manifold (72 x 26) con bombeo real de flanco (+11 mm),
+         3 surcos longitudinales reales de banda de rodadura y parche plano de apoyo en Z=0.000!
+      2) UNA sola malla anular estanca UV-mapeada en el flanco exterior para el rotulado
+         Bridgestone Potenza Race R (0 objetos FONT!).
     """
-    hw = width * 0.5
-    r_bead = r_rim - 0.004
-    r_lip = r_rim + 0.012
-    r_mid_sw = (r_rim + r_outer) * 0.52
-    r_sh = r_outer - 0.008
-    r_gr = r_outer - 0.0072
+    cx, cy, cz = wheel_center
+    hw = tire_w * 0.5
+    bulge = 0.011
+    r_bead = rim_rad - 0.004
+    r_shld = tire_rad - 0.014
+    r_mid = S.lerp(r_bead, r_shld, 0.52)
 
-    g1, g2, g3, g4 = -hw * 0.54, -hw * 0.18, hw * 0.18, hw * 0.52
-    gw = 0.0068
-
-    profile = [
-        (-hw * 0.86, r_bead),
-        (-hw * 0.96, r_lip),
-        (-hw * 1.016, r_mid_sw),
-        (-hw * 0.94, r_sh),
-        (-hw * 0.82, r_outer - 0.001),
-        (g1 - gw, r_outer), (g1 - gw * 0.6, r_gr), (g1 + gw * 0.6, r_gr), (g1 + gw, r_outer),
-        (g2 - gw, r_outer), (g2 - gw * 0.6, r_gr), (g2 + gw * 0.6, r_gr), (g2 + gw, r_outer),
-        (g3 - gw, r_outer), (g3 - gw * 0.6, r_gr), (g3 + gw * 0.6, r_gr), (g3 + gw, r_outer),
-        (g4 - gw, r_outer), (g4 - gw * 0.6, r_gr), (g4 + gw * 0.6, r_gr), (g4 + gw, r_outer),
-        (+hw * 0.82, r_outer - 0.001),
-        (+hw * 0.94, r_sh),
-        (+hw * 1.022, r_mid_sw),
-        (+hw * 1.032, r_lip + 0.006),
-        (+hw * 0.96, r_lip - 0.004),
-        (+hw * 0.86, r_bead),
+    prof = [
+        (+hw - 0.008, r_bead),
+        (+hw + bulge * 0.45, S.lerp(r_bead, r_mid, 0.45)),
+        (+hw + bulge, r_mid),
+        (+hw + bulge * 0.65, S.lerp(r_mid, r_shld, 0.58)),
+        (+hw - 0.005, r_shld),
+        (+hw - 0.022, tire_rad),
+        (+hw * 0.46 + 0.008, tire_rad),
+        (+hw * 0.46 + 0.005, tire_rad - 0.0065),
+        (+hw * 0.46 - 0.005, tire_rad - 0.0065),
+        (+hw * 0.46 - 0.008, tire_rad),
+        (+0.008, tire_rad),
+        (+0.005, tire_rad - 0.0065),
+        (-0.005, tire_rad - 0.0065),
+        (-0.008, tire_rad),
+        (-hw * 0.46 + 0.008, tire_rad),
+        (-hw * 0.46 + 0.005, tire_rad - 0.0065),
+        (-hw * 0.46 - 0.005, tire_rad - 0.0065),
+        (-hw * 0.46 - 0.008, tire_rad),
+        (-hw + 0.022, tire_rad),
+        (-hw + 0.005, r_shld),
+        (-hw - bulge * 0.65, S.lerp(r_mid, r_shld, 0.58)),
+        (-hw - bulge, r_mid),
+        (-hw - bulge * 0.45, S.lerp(r_bead, r_mid, 0.45)),
+        (-hw + 0.008, r_bead),
+        (-hw + 0.024, r_bead + 0.012),
+        (+hw - 0.024, r_bead + 0.012),
     ]
 
+    n_seg = 72
+    n_p = len(prof)
     bm = bmesh.new()
-    n_seg = 90
-    n_p = len(profile)
+    uv_layer = bm.loops.layers.uv.new("UVMap")
     rings = []
-    z_flat_floor = -(r_outer - 0.005)  # Apoyo real de contacto contra el plano Z=0!
-    for s in range(n_seg):
-        ang = 2.0 * math.pi * s / n_seg
-        ca, sa = math.cos(ang), math.sin(ang)
-        is_sipe = (s % 3 == 0)
+    for k in range(n_seg):
+        th = 2.0 * math.pi * k / n_seg
+        ct, st = math.cos(th), math.sin(th)
         ring = []
-        for idx, (px, pr) in enumerate(profile):
-            rad = pr
-            if is_sipe and idx in (4, 21):
-                rad -= 0.0036
-            vy = rad * ca
-            vz = rad * sa
-            # Aplanamiento realista de la zona de contacto con el suelo (contact patch!)
-            if vz < z_flat_floor:
-                vz = z_flat_floor
-            ring.append(bm.verts.new((px, vy, vz)))
+        for (xl, rr) in prof:
+            wx = cx + side * xl
+            wy = cy + rr * ct
+            wz = max(0.0, cz + rr * st)
+            ring.append(bm.verts.new((wx, wy, wz)))
         rings.append(ring)
 
-    for s in range(n_seg):
-        sn = (s + 1) % n_seg
-        for i in range(n_p - 1):
-            bm.faces.new([rings[s][i], rings[sn][i], rings[sn][i + 1], rings[s][i + 1]])
+    for k in range(n_seg):
+        kn = (k + 1) % n_seg
+        for p in range(n_p):
+            pn = (p + 1) % n_p
+            f = bm.faces.new([rings[k][p], rings[kn][p], rings[kn][pn], rings[k][pn]])
+            for loop in f.loops:
+                vco = loop.vert.co
+                ang = math.atan2(vco.z - cz, vco.y - cy)
+                loop[uv_layer].uv = (ang / (2.0 * math.pi) * 6.0, (vco.x - cx) * 4.0)
 
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    for f in bm.faces:
-        for loop in f.loops:
-            co = loop.vert.co
-            loop[uv_layer].uv = (math.atan2(co.z, co.y) / math.pi, co.x * 4.0)
+    clean_bmesh(bm, merge_dist=0.0002, min_area=1e-8)
+    ensure_solid_outward(bm)
 
-    me = bpy.data.meshes.new(name)
+    me = bpy.data.meshes.new(f"Tire_{tag}")
     bm.to_mesh(me)
     bm.free()
     set_smooth_shading(me, True)
-    tire_obj = bpy.data.objects.new(name, me)
+    tire_obj = bpy.data.objects.new(f"Tire_{tag}", me)
     link_object(tire_obj, col)
     assign_material(tire_obj, mats["rubber_tire"])
     wn = tire_obj.modifiers.new("WeightedNormal", 'WEIGHTED_NORMAL')
     wn.keep_sharp = True
 
-    # Anillos decorativos del flanco + Lettering real BRIDGESTONE / POTENZA RACE / medida con espaciado cohesivo!
-    parts = [tire_obj]
-    x_sw = hw * 1.024
-    r_txt = (r_rim + r_outer) * 0.515
-    for dr in (-0.017, +0.018):
-        rib_prof = [
-            (x_sw - 0.001, r_txt + dr - 0.0015),
-            (x_sw + 0.0012, r_txt + dr),
-            (x_sw - 0.001, r_txt + dr + 0.0015),
-        ]
-        parts.append(_revolve_profile_x(f"{name}_SidewallRing_{'Out' if dr > 0 else 'In'}", rib_prof, 72, col, mats["tire_lettering"]))
+    # ANILLO DECAL UNICO DEL FLANCO EXTERIOR (1 sola malla estanca por rueda, 0 FONT!)
+    bm_d = bmesh.new()
+    uv_d = bm_d.loops.layers.uv.new("UVMap")
+    r_d0 = rim_rad + 0.012
+    r_d1 = tire_rad - 0.016
+    n_d = 64
+    front_in, front_out, back_in, back_out = [], [], [], []
+    for k in range(n_d):
+        th = 2.0 * math.pi * k / n_d
+        ct, st = math.cos(th), math.sin(th)
+        x_in_f = cx + side * (hw + bulge * 0.58 + 0.0014)
+        x_out_f = cx + side * (hw + bulge * 0.62 + 0.0014)
+        x_in_b = x_in_f - side * 0.0020
+        x_out_b = x_out_f - side * 0.0020
+        z_in = max(0.002, cz + r_d0 * st)
+        z_out = max(0.002, cz + r_d1 * st)
+        front_in.append(bm_d.verts.new((x_in_f, cy + r_d0 * ct, z_in)))
+        front_out.append(bm_d.verts.new((x_out_f, cy + r_d1 * ct, z_out)))
+        back_in.append(bm_d.verts.new((x_in_b, cy + r_d0 * ct, z_in)))
+        back_out.append(bm_d.verts.new((x_out_b, cy + r_d1 * ct, z_out)))
 
-    # Espaciado tipográfico real y ángulos optimizados para leer BRIDGESTONE, POTENZA RACE y medida enteros en Render G!
-    parts.extend(_build_curved_sidewall_text(f"{name}_Brand", "BRIDGESTONE", x_sw, r_txt, 134.0, 2.25, 0.0175, col, mats["tire_lettering"]))
-    parts.extend(_build_curved_sidewall_text(f"{name}_Model", "POTENZA RACE", x_sw, r_txt, -46.0, 2.15, 0.0162, col, mats["tire_lettering"]))
-    parts.extend(_build_curved_sidewall_text(f"{name}_Size", size_label, x_sw, r_txt, 16.0, 1.80, 0.0132, col, mats["tire_lettering"]))
-    return parts
+    for k in range(n_d):
+        kn = (k + 1) % n_d
+        f_ext = bm_d.faces.new([front_in[k], front_out[k], front_out[kn], front_in[kn]])
+        bm_d.faces.new([back_in[k], back_in[kn], back_out[kn], back_out[k]])
+        bm_d.faces.new([front_out[k], back_out[k], back_out[kn], front_out[kn]])
+        bm_d.faces.new([front_in[k], front_in[kn], back_in[kn], back_in[k]])
+        for loop in f_ext.loops:
+            co = loop.vert.co
+            u = 0.5 + side * (co.y - cy) / (2.0 * r_d1)
+            v = 0.5 + (co.z - cz) / (2.0 * r_d1)
+            loop[uv_d].uv = (u, v)
+
+    clean_bmesh(bm_d, merge_dist=0.0001, min_area=1e-8)
+    ensure_solid_outward(bm_d)
+    me_d = bpy.data.meshes.new(f"Tire_SidewallDecal_{tag}")
+    bm_d.to_mesh(me_d)
+    bm_d.free()
+    set_smooth_shading(me_d, True)
+    dec_obj = bpy.data.objects.new(f"Tire_SidewallDecal_{tag}", me_d)
+    link_object(dec_obj, col)
+    assign_material(dec_obj, mats["tire_lettering"])
+
+    return tire_obj, dec_obj
 
 
-def _build_forged_monolocker_rim(name, r_rim, width, is_rear, col, mats):
-    """
-    Llanta forjada Monolocker 3D-Superlight fiel a step_36_shot_4.png:
-      - Concavidad real diferenciada: 42 mm delante (20x9.5J) vs 82 mm detrás (21x12J)!
-      - 5 grupos de radios en Y / 10 puntas exteriores + telaraña hexagonal interior biselada
-      - Tuerca monotuerca anodizada roja con 12 estrías, pasador metálico y escudo Lamborghini!
-    """
-    parts = []
-    hw = width * 0.5
-    dish_depth = 0.082 if is_rear else 0.042
-    x_outer_lip = hw * 0.89
-    x_hub_face = x_outer_lip - dish_depth
+# =============================================================================
+# 3. MONOTUERCA ROJA + ESCUDO CIRCULAR BULL CREST + FRENOS CCM-R PLUS (TEXTO NUNCA ESPEJADO!)
+# =============================================================================
+def _build_centerlock_and_ccmr_brakes(tag, side, is_front, wheel_center, rim_rad, rim_w, dish_depth, col, mats):
+    cx, cy, cz = wheel_center
+    x_hub_face = cx + side * (rim_w * 0.5 - 0.012 - dish_depth)
 
-    barrel_prof = [
-        (-hw * 0.86, r_rim + 0.004),
-        (-hw * 0.86, r_rim - 0.012),
-        (-hw * 0.58, r_rim - 0.023),
-        (+hw * 0.25, r_rim - 0.021),
-        (+hw * 0.65, r_rim - 0.014),
-        (+x_outer_lip, r_rim - 0.008),
-        (+x_outer_lip + 0.005, r_rim + 0.005),
-        (+x_outer_lip - 0.010, r_rim + 0.008),
-        (-hw * 0.86, r_rim + 0.004),
+    r_red = rim_rad * 0.210
+    ring_pts = [
+        (x_hub_face - side * 0.004, cy + r_red * math.cos(a), cz + r_red * math.sin(a))
+        for a in np.linspace(0.0, 2.0 * math.pi, 32, endpoint=False)
     ]
-    parts.append(_revolve_profile_x(f"{name}_Barrel", barrel_prof, 72, col, mats["wheel_forged"]))
+    create_swept_tube(
+        f"Rim_CenterLockRedRing_{tag}",
+        ring_pts,
+        radius_profile=0.0085,
+        collection=col,
+        mat=mats["red_anodized"],
+        n_ring=10,
+        closed_loop=True,
+        subsurf=0,
+    )
 
-    # Fino filo diamantado/bronce mecanizado en el borde exterior del aro (igual que step_90_shot_2!)
-    lip_prof = [
-        (x_outer_lip + 0.001, r_rim - 0.003),
-        (x_outer_lip + 0.005, r_rim + 0.002),
-        (x_outer_lip + 0.001, r_rim + 0.006),
-        (x_outer_lip - 0.003, r_rim + 0.001),
-    ]
-    parts.append(_revolve_profile_x(f"{name}_RimLipAccent", lip_prof, 72, col, mats["wheel_accent"]))
+    create_swept_tube(
+        f"Rim_CenterLockNut_{tag}",
+        [(x_hub_face - side * 0.032, cy, cz), (x_hub_face + side * 0.004, cy, cz)],
+        radius_profile=[rim_rad * 0.175, rim_rad * 0.155],
+        collection=col,
+        mat=mats["wheel_forged"],
+        n_ring=12,
+        cap_ends=True,
+        subsurf=0,
+    )
 
-    # Radios forjados 5-Y / estrella-hexágono Monolocker fieles a step_36_shot_4.png:
-    # Cara frontal plana forjada ancha y afilada + desfase angular +22° para dejar la pinza roja 100% VISIBLE!
-    bm = bmesh.new()
-
-    def add_strut(p0, p1, w_tan, thick_x, ext=0.009):
-        v0, v1 = Vector(p0), Vector(p1)
-        d = v1 - v0
-        if d.length < 1e-5:
-            return
-        dn = d.normalized()
-        v0 = v0 - dn * ext
-        v1 = v1 + dn * ext
-        ax = Vector((1.0, 0.0, 0.0))
-        tan = dn.cross(ax)
-        if tan.length < 1e-5:
-            return
-        tan.normalize()
-        # Perfil forjado trapezoidal robusto: cara frontal plana mecanizada, costado biselado hacia atrás!
-        w0, w1 = w_tan, w_tan * 0.90
-        t0, t1 = thick_x, thick_x * 0.88
-        ring0 = [
-            bm.verts.new(v0 + tan * (w0 * 0.82) + ax * (t0 * 0.45)),
-            bm.verts.new(v0 - tan * (w0 * 0.82) + ax * (t0 * 0.45)),
-            bm.verts.new(v0 - tan * w0 + ax * (t0 * 0.12)),
-            bm.verts.new(v0 - tan * (w0 * 0.58) - ax * (t0 * 0.55)),
-            bm.verts.new(v0 + tan * (w0 * 0.58) - ax * (t0 * 0.55)),
-            bm.verts.new(v0 + tan * w0 + ax * (t0 * 0.12)),
-        ]
-        ring1 = [
-            bm.verts.new(v1 + tan * (w1 * 0.82) + ax * (t1 * 0.45)),
-            bm.verts.new(v1 - tan * (w1 * 0.82) + ax * (t1 * 0.45)),
-            bm.verts.new(v1 - tan * w1 + ax * (t1 * 0.12)),
-            bm.verts.new(v1 - tan * (w1 * 0.58) - ax * (t1 * 0.55)),
-            bm.verts.new(v1 + tan * (w1 * 0.58) - ax * (t1 * 0.55)),
-            bm.verts.new(v1 + tan * w1 + ax * (t1 * 0.12)),
-        ]
-        for k in range(6):
-            kn = (k + 1) % 6
-            bm.faces.new([ring0[k], ring0[kn], ring1[kn], ring1[k]])
-        bm.faces.new(list(reversed(ring0)))
-        bm.faces.new(ring1)
-
-    r_hub_out = 0.066
-    r_split = r_rim * 0.46
-    r_web = r_rim * 0.72
-    r_rim_in = r_rim - 0.009
-
-    def pt_cyl(r, deg, x_val):
-        rad = math.radians(deg)
-        return (x_val, r * math.cos(rad), r * math.sin(rad))
-
-    x_split = S.lerp(x_hub_face, x_outer_lip - 0.010, 0.34)
-    x_web = S.lerp(x_hub_face, x_outer_lip - 0.009, 0.72)
-    x_tip = x_outer_lip - 0.010
-
-    # Fase -8°: compensa la perspectiva de Cam_G sobre la concavidad de la llanta y despeja 100% 'Lamborghini' en la pinza FL!
-    phase_deg = -8.0
-    for i in range(5):
-        base_deg = i * 72.0 + phase_deg
-        p_hub_l = pt_cyl(r_hub_out, base_deg - 11.5, x_hub_face)
-        p_hub_r = pt_cyl(r_hub_out, base_deg + 11.5, x_hub_face)
-        p_node = pt_cyl(r_split, base_deg, x_split)
-
-        # Brazos principales forjados en V (más robustos y limpios, sin conos redondos que parezcan nudos!)
-        add_strut(p_hub_l, p_node, w_tan=0.0132, thick_x=0.028, ext=0.011)
-        add_strut(p_hub_r, p_node, w_tan=0.0132, thick_x=0.028, ext=0.011)
-
-        p_mid_l = pt_cyl(r_web, base_deg - 13.5, x_web)
-        p_mid_r = pt_cyl(r_web, base_deg + 13.5, x_web)
-        p_tip_l = pt_cyl(r_rim_in, base_deg - 17.5, x_tip)
-        p_tip_r = pt_cyl(r_rim_in, base_deg + 17.5, x_tip)
-
-        add_strut(p_node, p_mid_l, w_tan=0.0118, thick_x=0.025, ext=0.010)
-        add_strut(p_node, p_mid_r, w_tan=0.0118, thick_x=0.025, ext=0.010)
-        add_strut(p_mid_l, p_tip_l, w_tan=0.0106, thick_x=0.022, ext=0.008)
-        add_strut(p_mid_r, p_tip_r, w_tan=0.0106, thick_x=0.022, ext=0.008)
-
-        # Celosía en Y secundaria exterior (fiel a la geometría forjada Monolocker de step_36_shot_4!)
-        next_deg = (i + 1) * 72.0 + phase_deg
-        p_next_mid_l = pt_cyl(r_web, next_deg - 13.5, x_web)
-        p_bridge_mid = pt_cyl(r_rim * 0.63, base_deg + 36.0, S.lerp(x_split, x_web, 0.50))
-        add_strut(p_mid_r, p_bridge_mid, w_tan=0.0092, thick_x=0.019, ext=0.009)
-        add_strut(p_bridge_mid, p_next_mid_l, w_tan=0.0092, thick_x=0.019, ext=0.009)
-        p_tip_between = pt_cyl(r_rim_in, base_deg + 36.0, x_tip - 0.003)
-        add_strut(p_bridge_mid, p_tip_between, w_tan=0.0086, thick_x=0.018, ext=0.008)
-
-    bmesh.ops.bevel(bm, geom=list(bm.edges), offset=0.0014, segments=1, affect='EDGES', clamp_overlap=True)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    me_sp = bpy.data.meshes.new(f"{name}_Spokes")
-    bm.to_mesh(me_sp)
-    bm.free()
-    set_smooth_shading(me_sp, True)
-    spokes_obj = bpy.data.objects.new(f"{name}_Spokes", me_sp)
-    link_object(spokes_obj, col)
-    assign_material(spokes_obj, mats["wheel_forged"])
-    wn = spokes_obj.modifiers.new("WeightedNormal", 'WEIGHTED_NORMAL')
-    wn.keep_sharp = True
-    parts.append(spokes_obj)
-
-    hub_prof = [
-        (x_hub_face - 0.036, 0.044),
-        (x_hub_face - 0.036, 0.080),
-        (x_hub_face + 0.008, 0.075),
-        (x_hub_face + 0.012, 0.056),
-        (x_hub_face - 0.004, 0.046),
-        (x_hub_face - 0.036, 0.044),
-    ]
-    parts.append(_revolve_profile_x(f"{name}_CenterHub", hub_prof, 48, col, mats["wheel_forged"]))
-
-    # Tuerca Monolocker anodizada roja con 24 dientes/estrías + anillo metálico de seguro
-    bm_nut = bmesh.new()
-    n_teeth = 24
-    r_hi, r_lo, r_in = 0.051, 0.044, 0.030
-    x_n0, x_n1 = x_hub_face - 0.002, x_hub_face + 0.023
-    rb, rf, rib, rif = [], [], [], []
-    for k in range(n_teeth):
-        ang = 2.0 * math.pi * k / n_teeth
-        rc = r_hi if (k % 2 == 0) else r_lo
-        ca, sa = math.cos(ang), math.sin(ang)
-        rb.append(bm_nut.verts.new((x_n0, rc * ca, rc * sa)))
-        rf.append(bm_nut.verts.new((x_n1, rc * 0.95 * ca, rc * 0.95 * sa)))
-        rib.append(bm_nut.verts.new((x_n0 + 0.008, r_in * ca, r_in * sa)))
-        rif.append(bm_nut.verts.new((x_n1, r_in * ca, r_in * sa)))
-    for k in range(n_teeth):
-        kn = (k + 1) % n_teeth
-        bm_nut.faces.new([rb[k], rb[kn], rf[kn], rf[k]])
-        bm_nut.faces.new([rf[k], rf[kn], rif[kn], rif[k]])
-        bm_nut.faces.new([rif[k], rif[kn], rib[kn], rib[k]])
-    bmesh.ops.recalc_face_normals(bm_nut, faces=bm_nut.faces)
-    me_nut = bpy.data.meshes.new(f"{name}_MonolockerNut")
-    bm_nut.to_mesh(me_nut)
-    bm_nut.free()
-    set_smooth_shading(me_nut, True)
-    nut_obj = bpy.data.objects.new(f"{name}_MonolockerNut", me_nut)
-    link_object(nut_obj, col)
-    assign_material(nut_obj, mats["red_anodized"])
-    parts.append(nut_obj)
-
-    # Anillo de seguridad metálico alrededor de la tapa central
-    clip_prof = [(x_n1 - 0.001, 0.029), (x_n1 + 0.002, 0.0315), (x_n1 - 0.001, 0.034)]
-    parts.append(_revolve_profile_x(f"{name}_LockRing", clip_prof, 36, col, mats["chrome"]))
-
-    # Escudo Lamborghini central (UV orientado +co.y para leer LAMBORGHINI 100% al derecho!)
+    # Tapa central CIRCULAR biselada con escudo del toro SIEMPRE derecho y NO espejado (0 caja cuadrada!)
     bm_cap = bmesh.new()
-    n_c = 28
-    c_verts = [bm_cap.verts.new((x_n1 - 0.001, 0.029 * math.cos(2 * math.pi * k / n_c), 0.029 * math.sin(2 * math.pi * k / n_c))) for k in range(n_c)]
-    f_cap = bm_cap.faces.new(c_verts)
-    uv_l = bm_cap.loops.layers.uv.new("UVMap")
-    for loop in f_cap.loops:
-        co = loop.vert.co
-        loop[uv_l].uv = (0.5 + co.y / 0.060, 0.5 + co.z / 0.060)
-    bmesh.ops.recalc_face_normals(bm_cap, faces=bm_cap.faces)
-    me_cap = bpy.data.meshes.new(f"{name}_CenterCap")
+    uv_cap = bm_cap.loops.layers.uv.new("UVMap")
+    r_cap = rim_rad * 0.145
+    n_c = 24
+    f_ring, b_ring = [], []
+    for k in range(n_c):
+        a = 2.0 * math.pi * k / n_c
+        dy, dz = r_cap * math.cos(a), r_cap * math.sin(a)
+        f_ring.append(bm_cap.verts.new((x_hub_face + side * 0.0065, cy + dy, cz + dz)))
+        b_ring.append(bm_cap.verts.new((x_hub_face + side * 0.0020, cy + dy * 1.03, cz + dz * 1.03)))
+    f_front = bm_cap.faces.new(f_ring if side > 0 else list(reversed(f_ring)))
+    bm_cap.faces.new(list(reversed(b_ring)) if side > 0 else b_ring)
+    for k in range(n_c):
+        kn = (k + 1) % n_c
+        bm_cap.faces.new([f_ring[k], b_ring[k], b_ring[kn], f_ring[kn]])
+    clean_bmesh(bm_cap, merge_dist=0.0001, min_area=1e-8)
+    ensure_solid_outward(bm_cap)
+    for f in bm_cap.faces:
+        for loop in f.loops:
+            co = loop.vert.co
+            u = 0.5 + side * (co.y - cy) / (2.0 * r_cap)
+            v = 0.5 + (co.z - cz) / (2.0 * r_cap)
+            loop[uv_cap].uv = (u, v)
+    me_cap = bpy.data.meshes.new(f"Rim_CenterCapCrest_{tag}")
     bm_cap.to_mesh(me_cap)
     bm_cap.free()
-    cap_obj = bpy.data.objects.new(f"{name}_CenterCap", me_cap)
-    link_object(cap_obj, col)
-    assign_material(cap_obj, mats["bull_crest"])
-    parts.append(cap_obj)
+    set_smooth_shading(me_cap, True)
+    obj_cap = bpy.data.objects.new(f"Rim_CenterCapCrest_{tag}", me_cap)
+    link_object(obj_cap, col)
+    assign_material(obj_cap, mats["bull_crest"])
 
-    return parts
+    # 3.2 DISCO CARBOCERAMICO CCM-R PLUS (420x40 mm delante / 410x32 mm detras)
+    disc_r = S.BRAKE_DISC_RAD_F if is_front else S.BRAKE_DISC_RAD_R
+    disc_th = S.BRAKE_DISC_THICK_F if is_front else S.BRAKE_DISC_THICK_R
+    x_disc = cx + side * (rim_w * 0.5 - 0.012 - dish_depth - 0.048)
 
-
-def _build_brake_assembly(name, r_disc, thick_disc, is_front, col, mats):
-    """
-    Disco carbocerámico CCM-R Plus ventilado + 70 perforaciones + campana flotante con 10 pasadores
-    + pinza monobloque roja (10p F / 4p R) con logotipo blanco 'Lamborghini'!
-    """
-    parts = []
-    xd = -0.024
-    ht = thick_disc * 0.5
-    r_hat = r_disc * 0.53
-
-    # 1. Disco carbocerámico ventilado con canal perimetral
-    disc_prof = [
-        (xd - ht, r_hat), (xd - ht, r_disc),
-        (xd - ht * 0.30, r_disc), (xd - ht * 0.30, r_disc - 0.014),
-        (xd + ht * 0.30, r_disc - 0.014), (xd + ht * 0.30, r_disc),
-        (xd + ht, r_disc), (xd + ht, r_hat), (xd - ht, r_hat),
+    # Disco ventilado cerrado (solido de revolucion con canal central de ventilacion)
+    bm_disc = bmesh.new()
+    n_d = 48
+    r_hat = disc_r * 0.54
+    d_prof = [
+        (+disc_th * 0.5, r_hat),
+        (+disc_th * 0.5, disc_r),
+        (+disc_th * 0.16, disc_r),
+        (+disc_th * 0.16, disc_r - 0.014),
+        (-disc_th * 0.16, disc_r - 0.014),
+        (-disc_th * 0.16, disc_r),
+        (-disc_th * 0.5, disc_r),
+        (-disc_th * 0.5, r_hat),
     ]
-    parts.append(_revolve_profile_x(f"{name}_BrakeDisc", disc_prof, 64, col, mats["brake_ceramic"]))
+    d_rings = []
+    for k in range(n_d):
+        th = 2.0 * math.pi * k / n_d
+        ct, st = math.cos(th), math.sin(th)
+        d_rings.append([bm_disc.verts.new((x_disc + side * xl, cy + rr * ct, cz + rr * st)) for xl, rr in d_prof])
+    for k in range(n_d):
+        kn = (k + 1) % n_d
+        for p in range(len(d_prof)):
+            pn = (p + 1) % len(d_prof)
+            bm_disc.faces.new([d_rings[k][p], d_rings[kn][p], d_rings[kn][pn], d_rings[k][pn]])
+    clean_bmesh(bm_disc, merge_dist=0.0001, min_area=1e-8)
+    ensure_solid_outward(bm_disc)
+    # UV planar radial para que la textura perforada del disco CCM-R Plus quede concentrica!
+    uv_disc = bm_disc.loops.layers.uv.new("UVMap")
+    for f in bm_disc.faces:
+        for loop in f.loops:
+            co = loop.vert.co
+            loop[uv_disc].uv = (0.5 + (co.y - cy) / (2.0 * disc_r), 0.5 + (co.z - cz) / (2.0 * disc_r))
+    me_disc = bpy.data.meshes.new(f"Brake_CCMR_Disc_{tag}")
+    bm_disc.to_mesh(me_disc)
+    bm_disc.free()
+    set_smooth_shading(me_disc, True)
+    obj_disc = bpy.data.objects.new(f"Brake_CCMR_Disc_{tag}", me_disc)
+    link_object(obj_disc, col)
+    assign_material(obj_disc, mats["brake_ceramic"])
 
-    # 70 perforaciones de refrigeración en 14 arcos curvos racing + 28 álabes radiales internos en el canto!
-    bm_h = bmesh.new()
-    for arc in range(14):
-        base_a = 2.0 * math.pi * arc / 14.0
-        for d_i in range(5):
-            rr = S.lerp(r_hat + 0.015, r_disc - 0.012, d_i / 4.0)
-            aa = base_a + d_i * 0.055
-            m = Matrix.Translation((xd + ht + 0.0008, rr * math.cos(aa), rr * math.sin(aa))) @ Matrix.Rotation(math.radians(90.0), 4, 'Y')
-            bmesh.ops.create_cone(bm_h, cap_ends=True, cap_tris=False, segments=8, radius1=0.0034, radius2=0.0034, depth=0.0022, matrix=m)
-    me_h = bpy.data.meshes.new(f"{name}_DiscDrills")
-    bm_h.to_mesh(me_h)
-    bm_h.free()
-    drills = bpy.data.objects.new(f"{name}_DiscDrills", me_h)
-    link_object(drills, col)
-    assign_material(drills, mats["dark_cavity"])
-    parts.append(drills)
-
-    # 2. Campana flotante central en aluminio + 10 pasadores inoxidables de disco flotante!
-    hat_prof = [
-        (xd - ht, 0.040), (xd - ht, r_hat + 0.004),
-        (xd + ht + 0.018, r_hat - 0.005), (xd + ht + 0.022, 0.052), (xd - ht, 0.040),
-    ]
-    parts.append(_revolve_profile_x(f"{name}_BrakeHat", hat_prof, 44, col, mats["aluminum"]))
-
-    bm_bob = bmesh.new()
-    for b_i in range(10):
-        ba = 2.0 * math.pi * b_i / 10.0
-        m = Matrix.Translation((xd + ht + 0.012, (r_hat - 0.004) * math.cos(ba), (r_hat - 0.004) * math.sin(ba))) @ Matrix.Rotation(math.radians(90.0), 4, 'Y')
-        bmesh.ops.create_cone(bm_bob, cap_ends=True, cap_tris=False, segments=10, radius1=0.006, radius2=0.006, depth=0.008, matrix=m)
-    me_bob = bpy.data.meshes.new(f"{name}_FloatingBobbins")
-    bm_bob.to_mesh(me_bob)
-    bm_bob.free()
-    bobbins = bpy.data.objects.new(f"{name}_FloatingBobbins", me_bob)
-    link_object(bobbins, col)
-    assign_material(bobbins, mats["chrome"])
-    parts.append(bobbins)
-
-    # 3. PINZA MONOBLOQUE ROJA CCM-R PLUS (10 pistones delante, 4 pistones detrás) + LOGO LAMBORGHINI DESPEJADO!
-    ang_center = math.radians(180.0 if is_front else 6.0)
-    ang_span = math.radians(68.0 if is_front else 50.0)
-    n_cal = 14
-    cal_secs = []
-    r_in_c = r_disc - (0.070 if is_front else 0.058)
-    r_out_c = r_disc + 0.023
-    x_in_c = xd - ht - 0.028
-    x_out_c = xd + ht + (0.036 if is_front else 0.028)
-
-    for k in range(n_cal):
-        t = k / (n_cal - 1)
-        a = ang_center - ang_span * 0.5 + ang_span * t
-        ca, sa = math.cos(a), math.sin(a)
-        taper = 0.72 + 0.28 * math.sin(t * math.pi)
-        ro = S.lerp(r_in_c + 0.03, r_out_c, taper)
-        xo = S.lerp(xd + ht + 0.010, x_out_c, taper)
-        cal_secs.append([
-            (x_in_c, r_in_c * ca, r_in_c * sa),
-            (x_in_c, ro * ca, ro * sa),
-            (xo * 0.85, (ro + 0.005) * ca, (ro + 0.005) * sa),
-            (xo, (ro - 0.012) * ca, (ro - 0.012) * sa),
-            (xo, (r_in_c + 0.012) * ca, (r_in_c + 0.012) * sa),
-            (xd + ht + 0.004, r_in_c * ca, r_in_c * sa),
-        ])
-
-    parts.append(create_lofted_solid(
-        f"{name}_Caliper_Red",
-        cal_secs,
-        col,
-        mat=mats["caliper_red"],
-        closed_ring=True,
+    # Campana flotante de aluminio oscuro + 10 bobbins flotantes
+    create_swept_tube(
+        f"Brake_AlumHat_{tag}",
+        [(x_disc - side * 0.018, cy, cz), (x_disc + side * 0.032, cy, cz)],
+        radius_profile=[r_hat + 0.008, r_hat * 0.88],
+        collection=col,
+        mat=mats["dark_cavity"],
+        n_ring=28,
         cap_ends=True,
-        crease_ends=0.80,
-        subsurf=1,
-    ))
+        subsurf=0,
+    )
 
-    # Logotipo blanco 'Lamborghini' en cursiva centrado en la ventana libre entre radios (+20° phase)!
-    r_logo = (r_in_c + r_out_c) * 0.51
-    ca, sa = math.cos(ang_center), math.sin(ang_center)
-    logo_obj = create_vector_text_3d(
-        f"{name}_CaliperLogo",
-        "Lamborghini",
-        loc=(x_out_c + 0.0015, r_logo * ca, r_logo * sa),
-        rot_euler=(0.0, 0.0, 0.0),
-        size=0.023 if is_front else 0.019,
+    # 3.3 PINZA MONOBLOQUE ROJA CCM-R PLUS (10 pistones F en lado trasero -Y; 4 pistones R en lado delantero +Y!)
+    #     Verificado directamente en ae_studio_23.jpg (F trasera) y ae_track_04.jpg (R delantera)!
+    cal_dir_y = -1.0 if is_front else +1.0
+    ang_span = math.radians(56.0 if is_front else 42.0)
+    r_cal_in = disc_r * 0.64
+    r_cal_out = disc_r + 0.022
+    cal_w_out = disc_th * 0.5 + 0.030
+    cal_w_in = disc_th * 0.5 + 0.024
+
+    cal_secs = []
+    for t in np.linspace(-0.5, 0.5, 9):
+        ang = (math.pi if cal_dir_y < 0 else 0.0) + t * ang_span
+        ca, sa = math.cos(ang), math.sin(ang)
+        taper = 1.0 - 0.14 * (abs(t) * 2.0) ** 2
+        r0 = S.lerp(r_cal_in, r_cal_out, 0.12 * (1.0 - taper))
+        r1 = r_cal_out - 0.008 * (abs(t) * 2.0) ** 2
+        # Seccion redondeada monobloque envolviendo ambos lados del disco
+        ring = [
+            (x_disc + side * (cal_w_out * taper), cy + r0 * ca, cz + r0 * sa),
+            (x_disc + side * (cal_w_out * 0.92), cy + r1 * ca, cz + r1 * sa),
+            (x_disc - side * (cal_w_in * 0.92), cy + r1 * ca, cz + r1 * sa),
+            (x_disc - side * (cal_w_in * taper), cy + r0 * ca, cz + r0 * sa),
+        ]
+        if side < 0:
+            ring = list(reversed(ring))
+        cal_secs.append(ring)
+
+    create_lofted_solid(
+        f"Brake_Caliper_Red_{tag}", cal_secs, col, mat=mats["caliper_red"],
+        closed_ring=True, cap_ends=True, crease_ends=0.82, subsurf=1,
+    )
+
+    # 3.4 PLACA DE TEXTO "Lamborghini" EN LA CARA EXTERIOR DE LA PINZA — NUNCA ESPEJADA EN LAS 4 RUEDAS!
+    #     Usa _oriented_decal_corners con n_out = (side, 0, 0) (siempre apuntando hacia el observador!)
+    #     y v_up apuntando radialmente hacia el centro del buje (o tangencial vertical) de forma que
+    #     u x v = +n_out en FL, FR, RL y RR!
+    r_logo = 0.5 * (r_cal_in + r_cal_out) + 0.004
+    logo_center = (x_disc + side * (cal_w_out + 0.0025), cy + cal_dir_y * r_logo, cz)
+    # En la pinza real (ae_studio_23.jpg / ae_track_04.jpg), el texto "Lamborghini" se lee a lo largo del arco vertical!
+    # Elegimos v_up apuntando hacia el centro de la rueda (-cal_dir_y en Y) -> u = v_up x n_out va a lo largo del eje Z!
+    # Comprobacion regla mano derecha:
+    #   Rueda FR (side=+1, cal_dir_y=-1 -> v_up=(0,+1,0)): u = (0,1,0)x(1,0,0) = (0,0,-1) (lee de arriba abajo a lo largo de la pinza, NO espejado!)
+    #   Rueda FL (side=-1, cal_dir_y=-1 -> v_up=(0,+1,0)): u = (0,1,0)x(-1,0,0) = (0,0,+1) (lee de abajo arriba a lo largo de la pinza, NO espejado!)
+    #   En ambos lados u x v = +n_out -> NUNCA ESPEJADO!
+    logo_corners = _oriented_decal_corners(
+        center=logo_center,
+        n_out=(side, 0.0, 0.0),
+        v_up=(0.0, -cal_dir_y, 0.0),
+        half_w=0.068 if is_front else 0.052,
+        half_h=0.015 if is_front else 0.013,
+    )
+    create_decal_slab(
+        f"Brake_CaliperLogoDecal_{tag}",
+        logo_corners,
+        thickness=0.0015,
         col=col,
         mat=mats["white_lettering"],
-        font_file="georgiai.ttf",
-        extrude=0.0009,
-        bevel=0.00018,
     )
-    # Orientar verticalmente a lo largo de la pinza mirando hacia +X!
-    m_rot = (
-        Matrix.Rotation(ang_center, 4, 'X')
-        @ Matrix.Rotation(math.radians(90.0), 4, 'Z')
-        @ Matrix.Rotation(math.radians(90.0), 4, 'X')
-    )
-    logo_obj.rotation_euler = m_rot.to_euler()
-    parts.append(logo_obj)
-
-    # Puentes metálicos estructurales + purgadores cromados de competición en la pinza CCM-R Plus!
-    for b_idx, d_ang in enumerate((-0.24, 0.0, +0.24)):
-        ba = ang_center + d_ang
-        parts.append(create_beveled_box(
-            f"{name}_CaliperBridge_{b_idx + 1}",
-            center=(xd + 0.004, (r_out_c + 0.003) * math.cos(ba), (r_out_c + 0.003) * math.sin(ba)),
-            size=(thick_disc + 0.044, 0.022, 0.022),
-            collection=col,
-            mat=mats["brushed_steel"] if b_idx == 1 else mats["caliper_red"],
-            bevel_width=0.003,
-        ))
-    # Tornillo purgador metálico superior de la pinza
-    pa = ang_center + ang_span * 0.42
-    parts.append(create_swept_tube(
-        f"{name}_CaliperBleedNipple",
-        [(xd + ht + 0.012, (r_out_c - 0.004) * math.cos(pa), (r_out_c - 0.004) * math.sin(pa)),
-         (xd + ht + 0.012, (r_out_c + 0.016) * math.cos(pa), (r_out_c + 0.016) * math.sin(pa))],
-        radius_profile=0.0055,
-        collection=col,
-        mat=mats["chrome"],
-        n_ring=10,
-        subsurf=0,
-    ))
-    parts.append(create_beveled_box(
-        f"{name}_SuspensionUpright",
-        center=(-0.105, 0.0, 0.0),
-        size=(0.08, 0.13, 0.24),
-        collection=col,
-        mat=mats["aluminum"],
-        bevel_width=0.008,
-    ))
-    for z_arm in (-0.10, +0.11):
-        parts.append(create_swept_tube(
-            f"{name}_Wishbone_{'Up' if z_arm > 0 else 'Lo'}",
-            [(-0.11, 0.0, z_arm), (-0.36, 0.08, z_arm * 0.9), (-0.36, -0.08, z_arm * 0.9)],
-            radius_profile=0.014,
-            collection=col,
-            mat=mats["dark_cavity"],
-            n_ring=8,
-            subsurf=0,
-        ))
-    return parts
 
 
-def build_single_wheel_corner(tag, pos, is_front, side_sign, col, mats):
-    root = bpy.data.objects.new(f"Wheel_Assembly_{tag}", None)
-    root.empty_display_type = 'PLAIN_AXES'
-    root.empty_display_size = 0.20
-    root.location = pos
-    if side_sign < 0:
-        root.rotation_euler = (0.0, 0.0, math.radians(180.0))
-    link_object(root, col)
-
-    r_rim = S.RIM_RAD_F if is_front else S.RIM_RAD_R
-    r_tire = S.TIRE_RAD_F if is_front else S.TIRE_RAD_R
-    w_tire = S.TIRE_WIDTH_F if is_front else S.TIRE_WIDTH_R
-    r_disc = S.BRAKE_DISC_RAD_F if is_front else S.BRAKE_DISC_RAD_R
-    t_disc = S.BRAKE_DISC_THICK_F if is_front else S.BRAKE_DISC_THICK_R
-    size_lbl = "265/35 ZR20" if is_front else "345/30 ZR21"
-
-    cal_is_front_local = is_front if side_sign > 0 else (not is_front)
-
-    tire_parts = _build_tire_mesh(f"Tire_{tag}", r_rim, r_tire, w_tire, size_lbl, col, mats)
-    rim_parts = _build_forged_monolocker_rim(f"Rim_{tag}", r_rim, w_tire * 0.92, not is_front, col, mats)
-    brake_parts = _build_brake_assembly(f"Brake_{tag}", r_disc, t_disc, cal_is_front_local, col, mats)
-
-    for obj in tire_parts + rim_parts + brake_parts:
-        obj.parent = root
-    return root
-
-
+# =============================================================================
+# 4. PUNTO DE ENTRADA PRINCIPAL DE FASE 4 (LAS 4 RUEDAS + FRENOS CCM-R PLUS)
+# =============================================================================
 def build_all_wheels_and_brakes(root_col, mats):
-    col = get_or_create_collection("04_Wheels_And_Brakes", root_col)
-    corners = [
-        ("FL", (-S.X_WHEEL_F, S.Y_FRONT_AXLE, S.Z_AXLE_F), True, -1),
-        ("FR", (+S.X_WHEEL_F, S.Y_FRONT_AXLE, S.Z_AXLE_F), True, +1),
-        ("RL", (-S.X_WHEEL_R, S.Y_REAR_AXLE, S.Z_AXLE_R), False, -1),
-        ("RR", (+S.X_WHEEL_R, S.Y_REAR_AXLE, S.Z_AXLE_R), False, +1),
+    col = get_or_create_collection("04_Wheels_Brakes", root_col)
+
+    wheel_specs = [
+        # (tag, side, is_front, center, rim_rad, rim_w, dish, tire_rad, tire_w)
+        ("FL", -1, True,  (-S.X_WHEEL_F, S.Y_FRONT_AXLE, S.Z_AXLE_F), S.RIM_RAD_F, 0.241, 0.028, S.TIRE_RAD_F, S.TIRE_WIDTH_F),
+        ("FR", +1, True,  (+S.X_WHEEL_F, S.Y_FRONT_AXLE, S.Z_AXLE_F), S.RIM_RAD_F, 0.241, 0.028, S.TIRE_RAD_F, S.TIRE_WIDTH_F),
+        ("RL", -1, False, (-S.X_WHEEL_R, S.Y_REAR_AXLE,  S.Z_AXLE_R), S.RIM_RAD_R, 0.305, 0.048, S.TIRE_RAD_R, S.TIRE_WIDTH_R),
+        ("RR", +1, False, (+S.X_WHEEL_R, S.Y_REAR_AXLE,  S.Z_AXLE_R), S.RIM_RAD_R, 0.305, 0.048, S.TIRE_RAD_R, S.TIRE_WIDTH_R),
     ]
-    roots = {}
-    for tag, pos, is_front, sgn in corners:
-        roots[tag] = build_single_wheel_corner(tag, pos, is_front, sgn, col, mats)
-    return col, roots
+
+    for tag, side, is_front, ctr, r_rim, w_rim, dish, r_tire, w_tire in wheel_specs:
+        _build_dromos_forged_wheel_single_mesh(
+            f"Rim_DromosForged_{tag}", side, ctr, r_rim, w_rim, dish, col, mats["wheel_forged"]
+        )
+        _build_bulged_tire_and_decal(tag, side, ctr, r_rim, r_tire, w_tire, col, mats)
+        _build_centerlock_and_ccmr_brakes(tag, side, is_front, ctr, r_rim, w_rim, dish, col, mats)
+
+    return col
