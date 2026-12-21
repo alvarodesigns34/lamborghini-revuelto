@@ -538,14 +538,14 @@ def create_all_materials():
     # 1. PINTURA EXTERIOR NEGRO OBSIDIANA METALIZADO (base dielectrica oscura + micro-flake sutil + Clearcoat!)
     #    PROHIBIDO metallic 0.52; usamos metallic=0.14 + clearcoat 1.0 + normal RGB microflake!
     mat, nt, b, _ = _new_mat("Paint_Obsidian_Black")
-    b.inputs["Base Color"].default_value = (0.0085, 0.0098, 0.0135, 1.0)
+    b.inputs["Base Color"].default_value = (0.0032, 0.0038, 0.0055, 1.0)
     b.inputs["Metallic"].default_value = 0.14
-    b.inputs["Roughness"].default_value = 0.18
-    b.inputs["Specular IOR Level"].default_value = 0.56
+    b.inputs["Roughness"].default_value = 0.11
+    b.inputs["Specular IOR Level"].default_value = 0.52
     b.inputs["Coat Weight"].default_value = 1.0
-    b.inputs["Coat Roughness"].default_value = 0.022
+    b.inputs["Coat Roughness"].default_value = 0.018
     b.inputs["Coat IOR"].default_value = 1.54
-    _attach_normal_map(nt, b, img_flake_nrm, scale=26.0, strength=0.12)
+    _attach_normal_map(nt, b, img_flake_nrm, scale=26.0, strength=0.10)
     mats["paint_black"] = mat
 
     # 2. ROSSO SV RACING METALLIC (filetes autenticos SV y detalles aero)
@@ -672,9 +672,9 @@ def create_all_materials():
     mats["brake_ceramic"] = mat
 
     mat, nt, b, _ = _new_mat("Rubber_Tire")
-    b.inputs["Base Color"].default_value = (0.018, 0.019, 0.022, 1.0)
+    b.inputs["Base Color"].default_value = (0.0085, 0.0090, 0.0105, 1.0)
     b.inputs["Roughness"].default_value = 0.68
-    b.inputs["Specular IOR Level"].default_value = 0.22
+    b.inputs["Specular IOR Level"].default_value = 0.18
     _attach_normal_map(nt, b, img_rubber_nrm, scale=18.0, strength=0.18)
     mats["rubber_tire"] = mat
 
@@ -686,31 +686,33 @@ def create_all_materials():
     tc.extension = 'CLIP'
     nt.links.new(mp.outputs["Vector"], tc.inputs["Vector"])
     nt.links.new(tc.outputs["Color"], b.inputs["Base Color"])
-    b.inputs["Roughness"].default_value = 0.64
-    b.inputs["Specular IOR Level"].default_value = 0.24
+    b.inputs["Roughness"].default_value = 0.66
+    b.inputs["Specular IOR Level"].default_value = 0.18
     mats["tire_lettering"] = mat
 
     mat, nt, b, _ = _new_mat("Rubber_Weatherseal")
-    b.inputs["Base Color"].default_value = (0.015, 0.015, 0.018, 1.0)
+    b.inputs["Base Color"].default_value = (0.008, 0.008, 0.010, 1.0)
     b.inputs["Roughness"].default_value = 0.72
+    b.inputs["Specular IOR Level"].default_value = 0.18
     mats["rubber_trim"] = mat
 
     # 8. METALES, ESCAPES TITANIO, MOTOR V12 Y CAVIDADES OSCURAS
-    def _build_metal(mname, rgb, met, rough):
+    def _build_metal(mname, rgb, met, rough, spec=0.50):
         m, _, bm, _ = _new_mat(mname)
         bm.inputs["Base Color"].default_value = (*rgb, 1.0)
         bm.inputs["Metallic"].default_value = met
         bm.inputs["Roughness"].default_value = rough
+        bm.inputs["Specular IOR Level"].default_value = spec
         return m
 
     mats["aluminum"] = _build_metal("Metal_Aluminum_Machined", (0.68, 0.70, 0.74), 0.92, 0.24)
     mats["brushed_steel"] = _build_metal("Metal_Brushed_Steel", (0.58, 0.60, 0.64), 0.90, 0.28)
     mats["titanium_exhaust"] = _build_metal("Metal_Titanium_Exhaust", (0.28, 0.27, 0.28), 0.88, 0.26)
-    mats["exhaust_inner"] = _build_metal("Metal_Exhaust_Soot", (0.015, 0.015, 0.016), 0.35, 0.78)
+    mats["exhaust_inner"] = _build_metal("Metal_Exhaust_Soot", (0.008, 0.008, 0.009), 0.30, 0.80, spec=0.20)
     mats["chrome"] = _build_metal("Metal_Chrome_Mirror", (0.90, 0.92, 0.95), 0.98, 0.04)
     mats["hv_orange"] = _build_metal("Engine_HV_Orange", (0.85, 0.22, 0.01), 0.05, 0.35)
-    mats["dark_cavity"] = _build_metal("Chassis_Dark_Cavity", (0.012, 0.013, 0.016), 0.12, 0.72)
-    mats["grille_dark"] = _build_metal("Grille_Dark_Satin", (0.016, 0.018, 0.022), 0.25, 0.55)
+    mats["dark_cavity"] = _build_metal("Chassis_Dark_Cavity", (0.0045, 0.0048, 0.0060), 0.08, 0.78, spec=0.22)
+    mats["grille_dark"] = _build_metal("Grille_Dark_Satin", (0.0065, 0.0072, 0.0090), 0.18, 0.60, spec=0.28)
 
     mat, nt, b, _ = _new_mat("Metal_Gold_Heatshield")
     b.inputs["Base Color"].default_value = (0.72, 0.55, 0.20, 1.0)
@@ -720,9 +722,10 @@ def create_all_materials():
     mats["gold_heatshield"] = mat
 
     mat, nt, b, _ = _new_mat("Engine_Crinkle_Black")
-    b.inputs["Base Color"].default_value = (0.022, 0.024, 0.028, 1.0)
-    b.inputs["Metallic"].default_value = 0.24
-    b.inputs["Roughness"].default_value = 0.56
+    b.inputs["Base Color"].default_value = (0.012, 0.013, 0.016, 1.0)
+    b.inputs["Metallic"].default_value = 0.20
+    b.inputs["Roughness"].default_value = 0.60
+    b.inputs["Specular IOR Level"].default_value = 0.32
     _attach_normal_map(nt, b, img_crinkle_nrm, scale=22.0, strength=0.48)
     mats["engine_black"] = mat
 

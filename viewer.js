@@ -266,7 +266,7 @@ function createContactShadow() {
 scene.add(createContactShadow());
 
 // ============================================================================
-// CARGA DEL MODELO GLB SIN PÉRDIDA (747.648 TRIÁNGULOS + PIVOTES DE PUERTAS)
+// CARGA DEL MODELO GLB (222.740 TRIÁNGULOS · EXT_meshopt_compression + WebP)
 // ============================================================================
 let carRoot = null;
 let pivotDoorL = null;
@@ -350,6 +350,13 @@ loader.load(
             m.envMapIntensity = 1.40;
           } else {
             m.envMapIntensity = 1.20;
+          }
+
+          if (n === 'LED_Taillight_Red') {
+            m.color.setRGB(0.42, 0.0, 0.0);
+            m.emissive.setRGB(0.95, 0.0, 0.0);
+            m.emissiveIntensity = 1.65;
+            m.roughness = 0.35;
           }
 
           if (m.emissive && (m.emissive.r > 0.01 || m.emissive.g > 0.01 || m.emissive.b > 0.01 || m.emissiveMap)) {

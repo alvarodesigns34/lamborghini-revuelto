@@ -127,18 +127,39 @@ def render_views(cams, piv_l, out_folder, views_list, res_x, res_y, samples):
         fpath = os.path.join(out_folder, filename)
         scene.render.filepath = fpath
         t1 = time.time()
-        print(f"[Render] {filename} ({res_x}x{res_y}, {samples} spp, puerta={open_door})...")
+        print(f"[Render] {filename} ({res_x}x{res_y}, {samples} spp, puerta={open_door})...", flush=True)
         bpy.ops.render.render(write_still=True)
-        print(f"         Listo en {time.time() - t1:.1f} s")
+        print(f"         Listo en {time.time() - t1:.1f} s", flush=True)
 
     set_door_open_state(piv_l, open_left=False)
     scene.camera = cams["Render_A_Hero"]
 
 
 def export_glb(path=GLB_PATH):
-    print(f"[Export] Exportando vehículo a GLB: {path}")
+    print(f"[Export] Exportando vehículo a GLB: {path}", flush=True)
     from export_web_glb import export_web_glb
     export_web_glb(path)
+
+
+def generate_thumbnails(renders_dir=RENDERS_DIR, thumbs_dir=THUMBS_DIR, width=640, height=360, quality=88):
+    """Genera miniaturas JPEG 16:9 optimizadas para la galería web a partir de los 12 PNG 4K."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("[Aviso Thumbs] Pillow no disponible; omitiendo generación automática de miniaturas.")
+        return
+    os.makedirs(thumbs_dir, exist_ok=True)
+    count = 0
+    for fname in sorted(os.listdir(renders_dir)):
+        if not fname.lower().endswith(".png"):
+            continue
+        src = os.path.join(renders_dir, fname)
+        dst = os.path.join(thumbs_dir, os.path.splitext(fname)[0] + ".jpg")
+        im = Image.open(src).convert("RGB")
+        im = im.resize((width, height), Image.Resampling.LANCZOS)
+        im.save(dst, "JPEG", quality=quality, optimize=True, progressive=True)
+        count += 1
+    print(f"[Thumbs] Generadas {count} miniaturas ({width}x{height} JPG q={quality}) en {thumbs_dir}", flush=True)
 
 
 def parse_args():
@@ -150,7 +171,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["build_only", "cycle", "final"], default="cycle")
     p.add_argument("--tag", default="c1")
-    p.add_argument("--only", default="", help="Lista separada por comas de letras de vista (ej. B,G,K)")
+    p.add_argument("--only", default="", help="Lista separada por comas de letras de vista (ej. B,G,K o OVERLAY)")
     p.add_argument("--samples", type=int, default=0, help="Override Cycles sample count")
     p.add_argument("--width", type=int, default=0, help="Override render width")
     p.add_argument("--height", type=int, default=0, help="Override render height")
@@ -178,6 +199,7 @@ def main():
             ("Render_C_Rear3Q", False, f"{args.tag}_C_Rear3Q.png"),
             ("Render_D_FrontDetail", False, f"{args.tag}_D_FrontDetail.png"),
             ("Render_E_InteriorEngine", True, f"{args.tag}_E_DoorOpen.png"),
+            ("Render_F_EngineDetail", False, f"{args.tag}_F_EngineDetail.png"),
             ("Render_G_WheelDetail", False, f"{args.tag}_G_WheelDetail.png"),
             ("Render_H_HeadlightDetail", False, f"{args.tag}_H_HeadlightDetail.png"),
             ("Render_I_InteriorDetail", True, f"{args.tag}_I_InteriorDetail.png"),
@@ -214,11 +236,18 @@ def main():
         ]
         if args.only:
             wanted = {s.strip().upper() for s in args.only.split(",") if s.strip()}
-            final_views = [v for v in final_views if v[2].split("_")[1].upper() in wanted]
-            render_views(cams, piv_l, RENDERS_DIR, final_views, res_x=rw, res_y=rh, samples=spp)
+            sel_views = [v for v in final_views if v[2].split("_")[1].upper() in wanted]
+            if sel_views:
+                render_views(cams, piv_l, RENDERS_DIR, sel_views, res_x=rw, res_y=rh, samples=spp)
+            if "OVERLAY" in wanted:
+                render_ortho_side_overlay(cam_ortho, os.path.join(RENDERS_DIR, "Render_Ortho_Side_Overlay.png"), res_x=rw, res_y=rh)
+            if "GLB" in wanted:
+                export_glb(GLB_PATH)
+            generate_thumbnails(RENDERS_DIR, THUMBS_DIR)
         else:
             render_views(cams, piv_l, RENDERS_DIR, final_views, res_x=rw, res_y=rh, samples=spp)
             render_ortho_side_overlay(cam_ortho, os.path.join(RENDERS_DIR, "Render_Ortho_Side_Overlay.png"), res_x=rw, res_y=rh)
+            generate_thumbnails(RENDERS_DIR, THUMBS_DIR)
             save_blend(BLEND_PATH)
             export_glb(GLB_PATH)
 
