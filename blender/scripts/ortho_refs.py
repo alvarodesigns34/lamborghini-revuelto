@@ -1,15 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-Planos ortográficos calibrados en Blender (Lateral, Frontal, Trasero) basados en las fotos
-oficiales del Lamborghini Revuelto SV (lamborghini.com), más generador automático de
-Render_Ortho_Side_Overlay.png superponiendo el contorno exacto de nuestro modelo 3D sobre
-la fotografía lateral oficial escalada a milímetros exactos (batalla 2,779 m).
+ortho_refs.py — Planos ortograficos locales (no versionados ni empaquetados) y generador de
+Render_Ortho_Side_Overlay.png superponiendo la silueta ortografica 1:1 del modelo 3D sobre
+la fotografia lateral de referencia (ae_studio_03.jpg) escalada estrictamente por la batalla (2.779 m).
 """
 import os
 import math
 import bpy
 import bmesh
 import numpy as np
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 import car_specs as S
 from mesh_utils import get_or_create_collection, link_object, assign_material
@@ -72,7 +77,6 @@ def build_ortho_reference_planes(root_col):
     rw, rh = 2400.0, 1350.0
     x_mid = 1160.75
     y_gnd = 1068.0
-    # En la foto sin voltear, u=0 es trasera (-Y) y u=1 es frente (+Y); invertimos esquinas X/Y para alinear +Y a la izquierda
     y_tail_edge = -x_mid / sc_s
     y_nose_edge = +(rw - x_mid) / sc_s
     z_b = -(rh - y_gnd) / sc_s
@@ -98,10 +102,27 @@ def build_ortho_reference_planes(root_col):
     return col, cobj, side_plane
 
 
-def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
+def _load_overlay_font(size_px):
+    if not HAS_PIL:
+        return None
+    for fp in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    ):
+        if os.path.exists(fp):
+            try:
+                return ImageFont.truetype(fp, size=size_px)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def render_ortho_side_overlay(cam_ortho, out_path, res_x=3840, res_y=2160):
     """
-    Renderiza la silueta del modelo 3D en vista ortografica lateral y la compone sobre
-    la foto lateral local escalada por la batalla (2.779 m) con lineas de ejes, suelo y techo.
+    Renderiza la silueta del modelo 3D en vista ortografica lateral (fondo transparente)
+    y la compone en sRGB exacto sobre la foto lateral local escalada por la batalla (2.779 m),
+    anotando ejes, suelo, altura oficial (1.162 m) y cota de longitud oficial (4.944 m).
     """
     if not os.path.exists(S.REF_IMG_SIDE):
         print(f"[Ortho Overlay] Referencia lateral local ausente ({S.REF_IMG_SIDE}); se omite overlay.")
@@ -124,7 +145,7 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     scene.camera = cam_ortho
     scene.render.resolution_x = res_x
     scene.render.resolution_y = res_y
-    scene.cycles.samples = 32
+    scene.cycles.samples = 24
     scene.render.film_transparent = True
     scene.render.image_settings.color_mode = 'RGBA'
 
@@ -142,16 +163,24 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
     scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform, scene.view_settings.look = prev_cm
 
-    img_car = bpy.data.images.load(tmp_car)
-    cw, ch = img_car.size
-    car_rgba = np.flipud(np.array(img_car.pixels[:], dtype=np.float32).reshape((ch, cw, 4)))
-    bpy.data.images.remove(img_car)
+    if HAS_PIL:
+        car_im = Image.open(tmp_car).convert("RGBA")
+        cw, ch = car_im.size
+        car_rgba = np.array(car_im, dtype=np.float32) / 255.0
 
-    img_ref = bpy.data.images.load(S.REF_IMG_SIDE, check_existing=False)
-    rw, rh = img_ref.size
-    # Flip horizontally so nose (+Y) is on the LEFT, matching Cam_Ortho_Side_Check
-    ref_rgba = np.fliplr(np.flipud(np.array(img_ref.pixels[:], dtype=np.float32).reshape((rh, rw, 4))))
-    bpy.data.images.remove(img_ref)
+        ref_im = ImageOps.mirror(Image.open(S.REF_IMG_SIDE).convert("RGB"))
+        rw, rh = ref_im.size
+        ref_rgb = np.array(ref_im, dtype=np.float32) / 255.0
+    else:
+        img_car = bpy.data.images.load(tmp_car)
+        cw, ch = img_car.size
+        car_rgba = np.flipud(np.array(img_car.pixels[:], dtype=np.float32).reshape((ch, cw, 4)))
+        bpy.data.images.remove(img_car)
+
+        img_ref = bpy.data.images.load(S.REF_IMG_SIDE, check_existing=False)
+        rw, rh = img_ref.size
+        ref_rgb = np.fliplr(np.flipud(np.array(img_ref.pixels[:], dtype=np.float32).reshape((rh, rw, 4))))[:, :, :3]
+        bpy.data.images.remove(img_ref)
 
     px_per_m = cw / 5.95
     sc_s = 1136.9 / S.WHEELBASE
@@ -164,45 +193,93 @@ def render_ortho_side_overlay(cam_ortho, out_path, res_x=1920, res_y=1080):
 
     rx = np.clip(np.round(x_mid_flipped - y_world * sc_s).astype(np.int32), 0, rw - 1)
     ry = np.clip(np.round(y_gnd - z_world * sc_s).astype(np.int32), 0, rh - 1)
-    bg = np.clip(ref_rgba[ry, rx, :3].copy() * 0.92, 0.0, 1.0)
+    bg = np.clip(ref_rgb[ry, rx, :3].copy() * 0.94, 0.0, 1.0)
 
     alpha = car_rgba[:, :, 3]
     mask = alpha > 0.35
+    edge_px = max(2, int(round(cw / 960.0)))
     edge = np.zeros_like(mask)
-    for dy, dx in [(-2, 0), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1), (-1, 1), (1, -1)]:
+    for dy, dx in [(-edge_px, 0), (edge_px, 0), (0, -edge_px), (0, edge_px),
+                   (-edge_px, -edge_px), (edge_px, edge_px), (-edge_px, edge_px), (edge_px, -edge_px)]:
         shifted = np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
         edge |= (mask != shifted)
     edge &= mask
 
     comp = bg.copy()
     car_rgb = np.clip(car_rgba[:, :, :3], 0.0, 1.0)
-    a3 = (alpha * 0.48)[:, :, None]
+    a3 = (alpha * 0.46)[:, :, None]
     comp = comp * (1.0 - a3) + car_rgb * a3
-    comp[edge] = [0.05, 0.96, 1.0]
+    comp[edge] = [0.02, 0.96, 1.0]
 
-    def hline(z_m, col):
-        py = int(round(ch * 0.5 - (z_m - 0.65) * px_per_m))
-        if 1 <= py < ch - 1:
-            comp[py - 1:py + 1, :] = comp[py - 1:py + 1, :] * 0.35 + np.array(col) * 0.65
+    def y_to_px(y_m):
+        return int(round(cw * 0.5 - (y_m - 0.05) * px_per_m))
 
-    def vline(y_m, col):
-        px = int(round(cw * 0.5 - (y_m - 0.05) * px_per_m))
-        if 1 <= px < cw - 1:
-            comp[:, px - 1:px + 1] = comp[:, px - 1:px + 1] * 0.35 + np.array(col) * 0.65
+    def z_to_px(z_m):
+        return int(round(ch * 0.5 - (z_m - 0.65) * px_per_m))
 
-    hline(0.000, [1.0, 0.9, 0.1])
-    hline(S.HEIGHT, [0.1, 1.0, 0.25])
-    vline(+S.Y_FRONT_AXLE, [1.0, 0.2, 0.2])
-    vline(+S.Y_REAR_AXLE, [1.0, 0.2, 0.2])
+    if HAS_PIL:
+        out_im = Image.fromarray(np.clip(comp * 255.0, 0, 255).astype(np.uint8), mode="RGB")
+        draw = ImageDraw.Draw(out_im)
+        sf = cw / 1920.0
+        lw_main = max(2, int(round(2.5 * sf)))
+        lw_thin = max(1, int(round(1.5 * sf)))
+        banner_h = int(round(62 * sf))
+        f_title = _load_overlay_font(max(14, int(round(17 * sf))))
+        f_lbl = _load_overlay_font(max(12, int(round(18 * sf))))
 
-    out_rgba = np.ones((ch, cw, 4), dtype=np.float32)
-    out_rgba[:, :, :3] = np.clip(comp, 0.0, 1.0)
-    out_img = bpy.data.images.new("OrthoOverlayOut", width=cw, height=ch, alpha=True)
-    out_img.pixels.foreach_set(np.flipud(out_rgba).ravel())
-    out_img.filepath_raw = out_path
-    out_img.file_format = 'PNG'
-    out_img.save()
-    bpy.data.images.remove(out_img)
+        z0_py = z_to_px(0.0)
+        z_roof_py = z_to_px(S.HEIGHT)
+        x_fa = y_to_px(+S.Y_FRONT_AXLE)
+        x_ra = y_to_px(+S.Y_REAR_AXLE)
+        x_nose = y_to_px(S.Y_SPLITTER_TIP)
+        x_tail = y_to_px(S.Y_TAIL_END)
+
+        draw.line([(0, z0_py), (cw, z0_py)], fill=(255, 226, 48), width=lw_main)
+        draw.line([(0, z_roof_py), (cw, z_roof_py)], fill=(58, 240, 96), width=lw_main)
+        draw.line([(x_fa, banner_h + 6), (x_fa, ch - 12)], fill=(255, 68, 68), width=lw_main)
+        draw.line([(x_ra, banner_h + 6), (x_ra, ch - 12)], fill=(255, 68, 68), width=lw_main)
+        draw.line([(x_nose, banner_h + int(36 * sf)), (x_nose, z0_py)], fill=(255, 138, 255), width=lw_thin)
+        draw.line([(x_tail, banner_h + int(36 * sf)), (x_tail, z0_py)], fill=(255, 138, 255), width=lw_thin)
+
+        draw.rectangle([0, 0, cw, banner_h], fill=(14, 16, 22))
+        draw.text(
+            (int(24 * sf), int(18 * sf)),
+            "LAMBORGHINI REVUELTO SV (2026) — OVERLAY ORTOGRAFICO 1:1 (BATALLA 2.779 m)  |  CIAN: MODELO 3D  |  VERDE: 1.162 m  |  ROJO: EJES  |  MAGENTA: 4.944 m",
+            fill=(240, 244, 252),
+            font=f_title,
+        )
+        draw.text((x_fa + int(10 * sf), banner_h + int(10 * sf)), "Eje Del. (+1.3895 m)", fill=(255, 96, 96), font=f_lbl)
+        draw.text((x_ra + int(10 * sf), banner_h + int(10 * sf)), "Eje Tras. (-1.3895 m)", fill=(255, 96, 96), font=f_lbl)
+        draw.text((max(8, x_nose - int(155 * sf)), banner_h + int(44 * sf)), "+2.548 m", fill=(255, 155, 255), font=f_lbl)
+        draw.text((x_tail + int(10 * sf), banner_h + int(44 * sf)), "-2.396 m", fill=(255, 155, 255), font=f_lbl)
+        draw.text((int(22 * sf), max(banner_h + 8, z_roof_py - int(32 * sf))), "Techo oficial: 1.162 m", fill=(72, 246, 112), font=f_lbl)
+        draw.text((int(22 * sf), min(ch - int(34 * sf), z0_py + int(8 * sf))), "Suelo Z = 0.000 m", fill=(255, 232, 64), font=f_lbl)
+
+        out_im.save(out_path, optimize=True)
+    else:
+        def hline(z_m, col):
+            py = z_to_px(z_m)
+            if 1 <= py < ch - 1:
+                comp[py - 1:py + 1, :] = comp[py - 1:py + 1, :] * 0.35 + np.array(col) * 0.65
+
+        def vline(y_m, col):
+            px = y_to_px(y_m)
+            if 1 <= px < cw - 1:
+                comp[:, px - 1:px + 1] = comp[:, px - 1:px + 1] * 0.35 + np.array(col) * 0.65
+
+        hline(0.000, [1.0, 0.9, 0.1])
+        hline(S.HEIGHT, [0.1, 1.0, 0.25])
+        vline(+S.Y_FRONT_AXLE, [1.0, 0.2, 0.2])
+        vline(+S.Y_REAR_AXLE, [1.0, 0.2, 0.2])
+        out_rgba = np.ones((ch, cw, 4), dtype=np.float32)
+        out_rgba[:, :, :3] = np.clip(comp, 0.0, 1.0)
+        out_img = bpy.data.images.new("OrthoOverlayOut", width=cw, height=ch, alpha=True)
+        out_img.pixels.foreach_set(np.flipud(out_rgba).ravel())
+        out_img.filepath_raw = out_path
+        out_img.file_format = 'PNG'
+        out_img.save()
+        bpy.data.images.remove(out_img)
+
     if os.path.exists(tmp_car):
         os.remove(tmp_car)
-    print(f"[Ortho Overlay] Guardado: {out_path}")
+    print(f"[Ortho Overlay] Guardado: {out_path} ({cw}x{ch})")
