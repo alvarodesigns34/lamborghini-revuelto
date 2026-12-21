@@ -176,16 +176,20 @@ def _generate_side_overlay(refs_dir, clay_dir, out_path, tag="", qa_info=None):
     def z_to_px(z_m):
         return int(round(ch * 0.5 - (z_m - cam_z_center) * px_per_m))
 
-    # Reference metric lines: Ground Z=0, Roof Z=1.162, Front/Rear Axles (+/-1.3895)
+    # Reference metric lines: Ground Z=0, Roof Z=1.162, Front/Rear Axles (+/-1.3895), Official 4.944m length bounds
     z0_py = z_to_px(0.0)
     z_roof_py = z_to_px(SIDE_REF_CALIB["roof_height_m"])
     x_fa = y_to_px(+SIDE_REF_CALIB["wheelbase_m"] * 0.5)
     x_ra = y_to_px(-SIDE_REF_CALIB["wheelbase_m"] * 0.5)
+    x_nose = y_to_px(+2.548)
+    x_tail = y_to_px(-2.396)
 
     draw.line([(0, z0_py), (cw, z0_py)], fill=(255, 225, 40), width=2)
     draw.line([(0, z_roof_py), (cw, z_roof_py)], fill=(50, 240, 90), width=2)
     draw.line([(x_fa, 44), (x_fa, ch - 10)], fill=(255, 65, 65), width=2)
     draw.line([(x_ra, 44), (x_ra, ch - 10)], fill=(255, 65, 65), width=2)
+    draw.line([(x_nose, 68), (x_nose, z0_py)], fill=(255, 140, 255), width=1)
+    draw.line([(x_tail, 68), (x_tail, z0_py)], fill=(255, 140, 255), width=1)
 
     # Top banner with calibration readout
     draw.rectangle([0, 0, cw, 40], fill=(16, 18, 24))
@@ -196,11 +200,13 @@ def _generate_side_overlay(refs_dir, clay_dir, out_path, tag="", qa_info=None):
     tag_s = f"[{tag}] " if tag else ""
     draw.text(
         (12, 12),
-        f"{tag_s}OVERLAY PERFIL ESCALADO POR BATALLA (2.779 m) | Cian=3D | Amarillo=Z0 | Verde=Techo 1.162m | Rojo=Ejes{extra}",
+        f"{tag_s}OVERLAY PERFIL BATALLA 2.779m | Cian=3D | Amarillo=Z0 | Verde=1.162m | Rojo=Ejes | Magenta=4.944m{extra}",
         fill=(240, 244, 250),
     )
     draw.text((x_fa + 6, 46), "Eje Del (+1.3895m)", fill=(255, 95, 95))
     draw.text((x_ra + 6, 46), "Eje Tras (-1.3895m)", fill=(255, 95, 95))
+    draw.text((max(4, x_nose - 85), 68), "+2.548m", fill=(255, 155, 255))
+    draw.text((x_tail + 4, 68), "-2.396m", fill=(255, 155, 255))
     draw.text((12, max(44, z_roof_py - 18)), "Techo oficial 1.162 m", fill=(70, 245, 110))
     draw.text((12, min(ch - 20, z0_py + 4)), "Suelo Z = 0.000 m", fill=(255, 230, 60))
 
