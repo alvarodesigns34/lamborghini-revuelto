@@ -313,8 +313,8 @@ def _build_dromos_forged_wheel_single_mesh(name, side, wheel_center, rim_rad, ri
     link_object(obj, col)
     assign_material(obj, mat)
     smod = obj.modifiers.new("Subsurf", 'SUBSURF')
-    smod.levels = 1
-    smod.render_levels = 1
+    smod.levels = 2
+    smod.render_levels = 2
     wn = obj.modifiers.new("WeightedNormal", 'WEIGHTED_NORMAL')
     wn.keep_sharp = True
     return obj
@@ -631,7 +631,7 @@ def _build_centerlock_and_ccmr_brakes(tag, side, is_front, wheel_center, rim_rad
         logo_corners,
         thickness=0.0015,
         col=col,
-        mat=mats["white_lettering"],
+        mat=mats["caliper_logo"],
     )
 
 

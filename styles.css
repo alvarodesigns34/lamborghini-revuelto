@@ -238,6 +238,8 @@ body.cinema-mode .hud-el {
   right: 20px;
   z-index: 20;
   width: 268px;
+  max-height: calc(100vh - 178px);
+  overflow-y: auto;
   padding: 16px;
   border-radius: 12px;
   background: var(--surface);

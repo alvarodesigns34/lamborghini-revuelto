@@ -171,12 +171,12 @@ def _build_front_splitter_and_grille(col, mats):
     )
     create_beveled_box(
         "Aero_FrontIntake_LowerRedVane",
-        center=(0.405, +2.445, 0.195),
-        size=(0.010, 0.055, 0.095),
+        center=(0.398, +2.435, 0.172),
+        size=(0.006, 0.038, 0.068),
         collection=col,
         mat=mats["paint_red"],
-        rot_euler=(math.radians(-12.0), math.radians(-8.0), 0.0),
-        bevel_width=0.002,
+        rot_euler=(math.radians(-6.0), math.radians(-4.0), 0.0),
+        bevel_width=0.0015,
         mirror_x=True,
     )
 
@@ -234,7 +234,7 @@ def _build_front_splitter_and_grille(col, mats):
         subsurf=0,
     )
 
-    # Placa matricula delantera REVUELTO SV (0 FONT!)
+    # Placa matricula delantera REVUELTO SV (0 FONT! Winding +X->-X -> normal +Y hacia el frente!)
     create_beveled_box(
         "Aero_FrontPlate_Frame",
         center=(0.0, +2.468, 0.232),
@@ -246,30 +246,30 @@ def _build_front_splitter_and_grille(col, mats):
     create_decal_slab(
         "Aero_FrontPlate_Decal",
         [
-            (-0.215, +2.480, 0.184),
-            (+0.215, +2.480, 0.184),
-            (+0.215, +2.480, 0.280),
-            (-0.215, +2.480, 0.280),
+            (+0.215, +2.481, 0.184),
+            (-0.215, +2.481, 0.184),
+            (-0.215, +2.481, 0.280),
+            (+0.215, +2.481, 0.280),
         ],
         thickness=0.002,
         col=col,
         mat=mats["plate_bg"],
-        uv_flip_x=True,
+        uv_flip_x=False,
     )
 
-    # Escudo del toro Lamborghini en relieve limpio sobre la proa
+    # Escudo del toro Lamborghini en relieve limpio sobre la proa (+Y/+Z exterior, sin solape con el capo!)
     create_decal_slab(
         "Badge_FrontNose_BullCrest",
         [
-            (-0.028, +2.485, 0.415),
-            (+0.028, +2.485, 0.415),
-            (+0.028, +2.425, 0.440),
-            (-0.028, +2.425, 0.440),
+            (+0.031, +2.456, 0.456),
+            (-0.031, +2.456, 0.456),
+            (-0.031, +2.386, 0.484),
+            (+0.031, +2.386, 0.484),
         ],
-        thickness=0.004,
+        thickness=0.003,
         col=col,
         mat=mats["bull_crest"],
-        uv_flip_x=True,
+        uv_flip_x=False,
     )
 
 
